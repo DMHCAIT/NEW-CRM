@@ -9,7 +9,7 @@ import { sendPaymentReceipt } from "@/lib/server/invoice-delivery";
 
 const sessionSchema = z.object({
   id: z.string().startsWith("cs_").max(255), mode: z.literal("payment"), payment_status: z.literal("paid"),
-  client_reference_id: z.string().uuid(), metadata: z.object({ invoice_id: z.string().uuid() }),
+  client_reference_id: z.guid(), metadata: z.object({ invoice_id: z.guid() }),
   amount_total: z.number().int().positive().safe(), currency: z.literal("usd"),
   payment_intent: z.string().startsWith("pi_").max(255),
 });

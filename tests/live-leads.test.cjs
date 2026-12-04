@@ -43,6 +43,16 @@ const filters = load("src\\lib\\lead-filters.ts");
 const reports = load("src\\lib\\reports.ts", { "@/lib/lead-filters": filters });
 const validLead = { name: "Live Student", phone: "+91 98765 43210", email: "student@example.test" };
 
+test("lead configuration defaults are independent between parses", () => {
+  const first = validation.leadConfiguration.parse({});
+  const second = validation.leadConfiguration.parse({});
+  first.picklists.country.push("Temporary test value");
+  assert.equal(second.picklists.country.includes("Temporary test value"), false);
+  assert.equal(picklists.DEFAULT_LEAD_PICKLISTS.country.includes("Temporary test value"), false);
+  assert.equal(validation.uuid("00000000-0000-0000-0000-000000000001"), "00000000-0000-0000-0000-000000000001");
+  assert.throws(() => validation.uuid("not-a-uuid"), /Invalid record ID/);
+});
+
 test("click-to-call safely formats lead phones with their selected calling code", () => {
   const { leadCallNumber } = load("src\\lib\\lead-phone.ts");
   assert.equal(leadCallNumber("98765 43210", "India (+91)"), "+919876543210");
@@ -167,6 +177,7 @@ test("call update API validates rescheduling and forwards status updates to the 
 
 test("lead detail reload returns persisted scheduled calls through the authenticated lead scope", async () => {
   const calls = [{ id: "call-id", user_id: "current-user", scheduled_at: "2099-12-01T10:00:00Z", status: "scheduled" }];
+  const noteOrdering = [];
   const route = load("src\\app\\api\\leads\\[id]\\route.ts", {
     "@/lib/server/auth": { ...auth, requireUser: async permission => {
       assert.equal(permission, undefined);
@@ -177,7 +188,12 @@ test("lead detail reload returns persisted scheduled calls through the authentic
         const chain = {
           select: () => chain,
           eq: (key, value) => { if (table === "scheduled_calls") { assert.equal(key, "lead_id"); assert.equal(value, "accessible-lead"); } return chain; },
-          order: async (column, options) => { if (table === "scheduled_calls") { assert.equal(column, "scheduled_at"); assert.equal(options.ascending, true); } return { data: table === "scheduled_calls" ? calls : [], error: null }; },
+          order: (column, options) => {
+            if (table === "scheduled_calls") { assert.equal(column, "scheduled_at"); assert.equal(options.ascending, true); }
+            if (table === "notes") noteOrdering.push([column, options.ascending]);
+            return chain;
+          },
+          then: (resolve, reject) => Promise.resolve({ data: table === "scheduled_calls" ? calls : [], error: null }).then(resolve, reject),
           single: async () => ({ data: { custom_fields: {} }, error: null }),
         };
         return chain;
@@ -192,6 +208,7 @@ test("lead detail reload returns persisted scheduled calls through the authentic
   const result = await response.json();
   assert.deepEqual(result.scheduledCalls, calls);
   assert.deepEqual(result.duplicates, [{ assignee: "Other counselor", merge_target_id: null }]);
+  assert.deepEqual(noteOrdering, [["created_at", false], ["id", false]]);
 });
 
 function leadActionRoute({ missing = false, sendError = null, logError = null } = {}) {
@@ -663,8 +680,11 @@ test("sample lead CSV marks required columns and includes two parseable examples
 
 test("Excel workbook imports the first one-based worksheet through the CSV header mapping", async () => {
   let sheetIndex = -1;
+  let parserLoads = 0;
   const workbookCsv = load("src\\lib\\live-leads-csv.ts", {
-    "read-excel-file/browser": {
+    get "read-excel-file/browser"() {
+      parserLoads++;
+      return {
       readSheet: async (input, index) => {
         assert.ok(input instanceof ArrayBuffer);
         sheetIndex = index;
@@ -673,14 +693,22 @@ test("Excel workbook imports the first one-based worksheet through the CSV heade
           ["Sample Student", "India (+91)", "2345678982", "student@example.test", "Asked about admissions"],
         ];
       },
+      };
     },
   });
+  assert.equal(parserLoads, 0, "opening Import does not load the Excel parser");
+  await workbookCsv.parseLeadSpreadsheet({
+    name: "leads.csv", text: async () => "name,phone,email\nStudent,9876543210,student@example.test",
+    arrayBuffer: async () => { throw new Error("CSV does not need workbook bytes"); },
+  });
+  assert.equal(parserLoads, 0, "CSV imports do not load the Excel parser");
   const rows = await workbookCsv.parseLeadSpreadsheet({
     name: "leads.xlsx",
     text: async () => "",
     arrayBuffer: async () => new ArrayBuffer(8),
   });
   assert.equal(sheetIndex, 1);
+  assert.equal(parserLoads, 1);
   assert.equal(rows[0].email, "student@example.test");
   assert.equal(rows[0].note, "Asked about admissions");
   await assert.rejects(() => workbookCsv.parseLeadSpreadsheet({

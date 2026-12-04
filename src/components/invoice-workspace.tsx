@@ -117,7 +117,7 @@ export function InvoiceWorkspace({ leadId, timelineOnly = false }: { leadId?: st
         if (active) setPaymentStatusError(error instanceof Error ? error.message : "Payment status could not be refreshed.");
       } finally { loading = false; }
     };
-    const timer = window.setInterval(resume, watchSelected ? 2000 : 15000);
+    const timer = window.setInterval(resume, watchSelected ? 5000 : 30000);
     if (watchSelected) void resume();
     window.addEventListener("focus", resume);
     document.addEventListener("visibilitychange", resume);

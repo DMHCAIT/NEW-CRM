@@ -15,7 +15,7 @@ export function encryptIntegrationValues(values: Record<string, string>) {
   return encryptSession(JSON.stringify(values), encryptionKey(requireEnv("AUTH_ENCRYPTION_KEY")));
 }
 export function decryptIntegrationValues(value: string): Record<string, string> {
-  return z.record(z.string()).parse(JSON.parse(decryptSession(value, encryptionKey(requireEnv("AUTH_ENCRYPTION_KEY")))));
+  return z.record(z.string(), z.string()).parse(JSON.parse(decryptSession(value, encryptionKey(requireEnv("AUTH_ENCRYPTION_KEY")))));
 }
 export async function integrationRecord(provider: IntegrationProvider) {
   const { data, error } = await getSupabaseAdminClient().from("integration_credentials").select("*").eq("provider", provider).maybeSingle();

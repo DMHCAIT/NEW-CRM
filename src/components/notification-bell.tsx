@@ -33,7 +33,7 @@ export function NotificationBell({ userId }: { userId: string }) {
       } finally { if (requestGeneration === generation) pending = false; }
     }
     void refresh();
-    const interval = window.setInterval(() => void refresh(), 15000);
+    const interval = window.setInterval(() => void refresh(), 30000);
     const visible = () => void refresh();
     document.addEventListener("visibilitychange", visible);
     window.addEventListener("crm-notifications-changed", visible);

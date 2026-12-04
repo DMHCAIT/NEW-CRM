@@ -4,10 +4,10 @@ import { dbError } from "@/lib/live-leads";
 import { HttpError } from "@/lib/server/auth";
 
 const count = z.number().int().nonnegative();
-const group = z.object({ name: z.string(), total: count, converted: count, stages: z.record(count) });
+const group = z.object({ name: z.string(), total: count, converted: count, stages: z.record(z.string(), count) });
 const summarySchema = z.object({
   total: count, newToday: count, converted: count, overdue: count, dueToday: count,
-  daily: z.record(count),
+  daily: z.record(z.string(), count),
   stages: z.array(z.object({ stage_id: z.string().nullable(), stage_name: z.string(), total: count })),
   country: z.array(group), course: z.array(group),
   countryLeaders: z.array(group), courseLeaders: z.array(group),

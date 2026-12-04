@@ -120,7 +120,7 @@ export async function verifyLogin(code: string) {
   if (profileError) throw profileError;
   if (profile.status !== "active" || profile.deleted_at) throw new HttpError(403, "Your account is inactive. Contact your administrator.");
   // The token was verified with Supabase above; bind verification to this exact Auth session.
-  const claims = z.object({ session_id: z.string().uuid() }).parse(JSON.parse(Buffer.from(authenticated.session.access_token.split(".")[1], "base64url").toString()));
+  const claims = z.object({ session_id: z.guid() }).parse(JSON.parse(Buffer.from(authenticated.session.access_token.split(".")[1], "base64url").toString()));
   const { error: auditError } = await admin.from("login_sessions").insert({
     session_id: claims.session_id, user_id: authenticated.user.id, email: authenticated.user.email,
     device: challenge.device,

@@ -20,7 +20,9 @@ function load(relativePath, mocks) {
   });
   return exports;
 }
-const schemaExports = load("src/lib/server/operational-validation.ts", { "@/lib/server/auth": { HttpError: errorApi } });
+const schemaExports = load("src/lib/server/operational-validation.ts", {
+  "@/lib/server/auth": { HttpError: errorApi }, "@/lib/billing": load("src/lib/billing.ts", {}),
+});
 
 function buildRoute(options = {}) {
   const staff = options.staff ?? defaultStaff;

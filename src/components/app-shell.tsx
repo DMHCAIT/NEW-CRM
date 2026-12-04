@@ -14,13 +14,18 @@ import { RolePreviewContext } from "@/components/role-preview-context";
 import { LeadFilterStateProvider } from "@/components/lead-filter-state";
 import type { CurrentUser } from "@/lib/types";
 import { apiRequest, clearApiReadCache, errorMessage, prefetchApiRead, subscribeApiWrites } from "@/lib/crm-data";
-import { SectionLoading } from "@/components/section-loading";
 import { GlobalLeadSearch } from "@/components/global-lead-search";
 import { NotificationBell } from "@/components/notification-bell";
 import { CallReminderProvider } from "@/components/call-reminder-popups";
+import { SectionLoading } from "@/components/section-loading";
 import { loadLeadDetailData } from "@/lib/live-leads-client";
+import { leadReturnDestination } from "@/lib/lead-return";
 import { sectionReadPaths } from "@/lib/section-preparation";
 import { finishLeavingLeadAssignments, finishStageAssignmentsOnUnload, hasLeavingLeadWork, initializeStageAssignments, subscribeStageAssignments } from "@/lib/lead-stage-assignment";
+
+function isLeadReturnQuery(url: URL) {
+  return [...url.searchParams.keys()].length === 1 && Boolean(leadReturnDestination(url.searchParams.get("returnTo")));
+}
 
 export function AppShell({ children, user }: { children: React.ReactNode; user: CurrentUser | null }) {
   const pathname = usePathname();
@@ -34,25 +39,37 @@ export function AppShell({ children, user }: { children: React.ReactNode; user: 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const preparedDetails = useRef(new Map<string, number>());
   const preparedSections = useRef(new Map<string, number>());
+  const sectionIntentTimer = useRef<number | null>(null);
   const failedAssignmentNavigation = useRef<URL | null>(null);
+  function cancelSectionIntent() {
+    if (sectionIntentTimer.current !== null) window.clearTimeout(sectionIntentTimer.current);
+    sectionIntentTimer.current = null;
+  }
+  function scheduleSectionIntent(href: string) {
+    cancelSectionIntent();
+    sectionIntentTimer.current = window.setTimeout(() => {
+      sectionIntentTimer.current = null;
+      void prefetchSection(href);
+    }, 150);
+  }
   function prefetchSection(href: string, prepareRoute = true) {
+    cancelSectionIntent();
     const preparedAt = preparedSections.current.get(href);
     if (prepareRoute && href !== "/admin/login-activity"
       && (preparedAt === undefined || Date.now() - preparedAt >= 25000)) {
       router.prefetch(href, { kind: PrefetchKind.FULL });
       preparedSections.current.set(href, Date.now());
     }
-    const leadSection = href === "/leads" || href === "/pipeline";
+    const leadSection = href === "/leads";
     const detail = /^\/leads\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(href);
     if (detail) {
       void loadLeadDetailData(`/api${href}?section=overview`, { maxAgeMs: 30000 }).catch(error => {
         setAccountError(errorMessage(error, "Could not prepare lead details. Open the lead to retry."));
       });
     }
-    // Leads already arrives with server-seeded records; a parallel API read duplicates that work.
-    const dataPaths = user && href !== "/leads" ? sectionReadPaths(href, user) : [];
+    const dataPaths = user && (href !== "/leads" || user.permissions.includes("leads.view")) ? sectionReadPaths(href, user) : [];
     return Promise.all(dataPaths.map(dataPath => {
-      const read = leadSection || href === "/notifications"
+      const read = leadSection || href === "/pipeline" || href === "/notifications"
         ? apiRequest(dataPath, { maxAgeMs: href === "/notifications" ? 15000 : 30000 })
         : prefetchApiRead(dataPath);
       return read.catch((error) => {
@@ -64,13 +81,14 @@ export function AppShell({ children, user }: { children: React.ReactNode; user: 
     const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
     if (!link || link.hasAttribute("download") || (link.target && link.target !== "_self")) return;
     const url = new URL(link.href, window.location.href);
-    if (url.origin !== window.location.origin || url.search || url.pathname === pathname
+    if (url.origin !== window.location.origin || (url.search && !isLeadReturnQuery(url)) || url.pathname === pathname
       || !/^\/leads\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(url.pathname)) return;
-    const preparedAt = preparedDetails.current.get(url.pathname);
+    const route = `${url.pathname}${url.search}`;
+    const preparedAt = preparedDetails.current.get(route);
     if (preparedAt !== undefined && Date.now() - preparedAt < 5000) return;
     if (preparedDetails.current.size >= 30) preparedDetails.current.delete(preparedDetails.current.keys().next().value!);
-    preparedDetails.current.set(url.pathname, Date.now());
-    router.prefetch(url.pathname, { kind: PrefetchKind.FULL });
+    preparedDetails.current.set(route, Date.now());
+    router.prefetch(route, { kind: PrefetchKind.FULL });
     prefetchSection(url.pathname, false);
   }
   async function navigate(event: MouseEvent<HTMLDivElement>) {
@@ -84,6 +102,7 @@ export function AppShell({ children, user }: { children: React.ReactNode; user: 
     await navigateTo(url);
   }
   async function navigateTo(url: URL) {
+    cancelSectionIntent();
     try {
       if (hasLeavingLeadWork(url.pathname)) await finishLeavingLeadAssignments(url.pathname);
     } catch (error) {
@@ -97,13 +116,14 @@ export function AppShell({ children, user }: { children: React.ReactNode; user: 
     setAccountError("");
     setDestination(url.pathname);
     // Start data and routing together, including clicks without hover or focus.
-    if (!url.search) prefetchSection(url.pathname, false);
+    if (!url.search || (/^\/leads\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(url.pathname) && isLeadReturnQuery(url))) prefetchSection(url.pathname, false);
     startNavigation(() => router.push(`${url.pathname}${url.search}${url.hash}`));
   }
   const permissionKey = user?.permissions.join(",");
   // Clear identity-bound data before child effects start their initial reads.
   useLayoutEffect(() => {
     clearApiReadCache(); preparedSections.current.clear(); preparedDetails.current.clear();
+    return cancelSectionIntent;
   }, [user?.id, permissionKey]);
   useEffect(() => {
     const unsubscribeStarted = subscribeApiWrites(() => {
@@ -208,7 +228,8 @@ export function AppShell({ children, user }: { children: React.ReactNode; user: 
                 className={`nav-link ${active ? "nav-link-active" : ""}`}
                 href={item.href}
                 prefetch={false}
-                onMouseEnter={() => prefetchSection(item.href)}
+                onMouseEnter={() => scheduleSectionIntent(item.href)}
+                onMouseLeave={cancelSectionIntent}
                 onFocus={() => prefetchSection(item.href)}
                 onTouchStart={() => prefetchSection(item.href)}
                 aria-current={active ? "page" : undefined}
@@ -230,7 +251,8 @@ export function AppShell({ children, user }: { children: React.ReactNode; user: 
                 className={`nav-link ${active ? "nav-link-active" : ""}`}
                 href={item.href}
                 prefetch={false}
-                onMouseEnter={() => prefetchSection(item.href)}
+                onMouseEnter={() => scheduleSectionIntent(item.href)}
+                onMouseLeave={cancelSectionIntent}
                 onFocus={() => prefetchSection(item.href)}
                 onTouchStart={() => prefetchSection(item.href)}
                 aria-current={active ? "page" : undefined}
@@ -284,7 +306,9 @@ export function AppShell({ children, user }: { children: React.ReactNode; user: 
             void finishLeavingLeadAssignments(pathname).then(() => setAssignmentError(""))
               .catch(error => setAssignmentError(errorMessage(error, "Could not finish lead assignment. Please retry.")));
           }}>Retry assignment</button></p>}
-          {navigating && <SectionLoading title={pageName(destination)} />}
+          {navigating && (destination === "/leads" || destination.startsWith("/leads/")
+            ? <SectionLoading title={pageName(destination)} />
+            : <div className="navigation-progress" role="status" aria-label={`Opening ${pageName(destination)}`}>{pageName(destination)}…</div>)}
           <div className="section-content" hidden={navigating} inert={navigating}>{children}</div>
         </main>
       </div>

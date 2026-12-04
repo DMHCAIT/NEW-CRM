@@ -13,7 +13,7 @@ const profileSchema = z.object({
   fullName: z.string().trim().min(1).max(150),
   email: z.string().trim().email().max(254),
   role: z.enum(["counselor", "team_lead", "manager", "accounts", "admin", "super_admin"]),
-  reportingTo: z.string().uuid().nullable(),
+  reportingTo: z.guid().nullable(),
   status: z.enum(["active", "inactive"]),
   phone: z.string().max(50).default(""),
   ivrExtension: z.string().max(100).default(""),
@@ -79,8 +79,8 @@ export async function PATCH(request: Request) {
     const { user } = await requireUser("users.manage");
     if (user.profile.role !== "super_admin") throw new HttpError(403, "Only Super Admin can manage users.");
     const result = z.discriminatedUnion("action", [
-      z.object({ action: z.literal("password"), id: z.string().uuid(), password: passwordSchema }),
-      z.object({ action: z.literal("update"), id: z.string().uuid(), profile: profileSchema }),
+      z.object({ action: z.literal("password"), id: z.guid(), password: passwordSchema }),
+      z.object({ action: z.literal("update"), id: z.guid(), profile: profileSchema }),
     ]).safeParse(await readJson(request));
     if (!result.success) {
       const passwordError = result.error.issues.some((issue) => issue.path[0] === "password");
@@ -129,7 +129,7 @@ export async function DELETE(request: Request) {
     checkOrigin(request);
     const { user } = await requireUser("users.manage");
     if (user.profile.role !== "super_admin") throw new HttpError(403, "Only Super Admin can delete users.");
-    const parsed = z.object({ id: z.string().uuid(), email: z.string().email() }).safeParse(await readJson(request));
+    const parsed = z.object({ id: z.guid(), email: z.string().email() }).safeParse(await readJson(request));
     if (!parsed.success) throw new HttpError(400, "Select a user and confirm their email address.");
     if (parsed.data.id === user.id) throw new HttpError(400, "You cannot delete your own Super Admin account.");
     const admin = getSupabaseAdminClient();

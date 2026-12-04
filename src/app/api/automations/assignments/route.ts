@@ -10,7 +10,7 @@ const assignmentSchema = z.object({
   rule_key: z.union([z.enum(ruleKeys), z.string().regex(/^stage:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)]),
   enabled: z.boolean(),
   strategy: z.enum(["single", "round_robin"]),
-  owner_ids: z.array(z.string().uuid()).max(100),
+  owner_ids: z.array(z.guid()).max(100),
 }).strict().superRefine((rule, context) => {
   if (new Set(rule.owner_ids).size !== rule.owner_ids.length)
     context.addIssue({ code: "custom", message: "Each user can only be selected once.", path: ["owner_ids"] });

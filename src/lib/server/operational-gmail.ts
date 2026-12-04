@@ -29,7 +29,7 @@ export async function crmSessionId(supabase: SupabaseClient) {
   const token = data.session?.access_token;
   if (!token) throw new HttpError(401, "Verified session required.");
   try {
-    return parseInput(z.object({ session_id: z.string().uuid() }), JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"))).session_id;
+    return parseInput(z.object({ session_id: z.guid() }), JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"))).session_id;
   } catch { throw new HttpError(401, "Session identifier unavailable."); }
 }
 type Tokens = { access_token: string; refresh_token: string; expires_at: number };

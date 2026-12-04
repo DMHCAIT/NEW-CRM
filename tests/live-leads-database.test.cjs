@@ -56,6 +56,221 @@ async function asUser(id, callback, verified = true) {
   });
 }
 
+test("pipeline analytics enforce hierarchy and calculate complete closure-date totals without double counting", async () => {
+  const people = [
+    ["40000000-0000-4000-8000-000000000001", "super_admin", null],
+    ["40000000-0000-4000-8000-000000000002", "manager", null],
+    ["40000000-0000-4000-8000-000000000003", "team_lead", 2],
+    ["40000000-0000-4000-8000-000000000004", "counselor", 3],
+    ["40000000-0000-4000-8000-000000000005", "counselor", 3],
+    ["40000000-0000-4000-8000-000000000006", "team_lead", 2],
+    ["40000000-0000-4000-8000-000000000007", "counselor", 6],
+    ["40000000-0000-4000-8000-000000000008", "manager", null],
+    ["40000000-0000-4000-8000-000000000009", "team_lead", 8],
+    ["40000000-0000-4000-8000-000000000010", "counselor", 9],
+    ["40000000-0000-4000-8000-000000000011", "counselor", 2],
+    ["40000000-0000-4000-8000-000000000012", "accounts", null],
+    ["40000000-0000-4000-8000-000000000013", "team_lead", 2],
+    ["40000000-0000-4000-8000-000000000014", "admin", null],
+  ];
+  await db.exec("begin");
+  try {
+    for (const [id, role, parent] of people) {
+      await db.query("insert into auth.users(id,email) values($1,$2)", [id, `${id}@example.test`]);
+      await db.query("insert into public.profiles(id,full_name,email,role,reporting_to) values($1,$2,$3,$4,$5)",
+        [id, `User ${id.slice(-2)}`, `${id}@example.test`, role, parent ? people[parent - 1][0] : null]);
+      await db.query("insert into public.login_sessions(session_id,user_id,email) values($1,$2,$3)", [id, id, `${id}@example.test`]);
+    }
+    await db.query("update public.profiles set reporting_to=$1 where id=$2", [people[13][0], people[1][0]]);
+    await db.query("insert into public.user_permission_overrides(user_id,permission_key,allowed) values ($1,'users.view',true),($2,'users.view',true),($3,'pipeline.view',true),($3,'leads.view',true)", [people[3][0], people[2][0], people[11][0]]);
+    const stages = (await db.query("select id,name from public.lead_stages where name in ('Hot','Prospect','Cold')")).rows;
+    const stage = name => stages.find(row => row.name === name).id;
+    const entries = [
+      [4, "Hot", 50000, "2026-12-05", false], [4, "Prospect", 75000, "2026-12-10", false],
+      [5, "Hot", 100000, "2026-12-15", false], [5, "Cold", 40000, "2026-12-12", false],
+      [7, "Prospect", 300000, "2026-12-20", false], [10, "Hot", 90000, "2026-12-21", false],
+      [3, "Hot", 22000, "2026-12-05", false], [2, "Prospect", 11000, "2026-12-05", false],
+      [null, "Hot", 9000, "2026-12-05", false], [11, "Hot", 5000, "2026-12-08", false],
+      [4, "Hot", 999999, "2027-01-01", false], [4, "Hot", 999999, "2026-12-05", true],
+      [4, "Hot", "NaN", "2026-12-05", false],
+    ];
+    for (const [index, [who, name, amount, date, archived]] of entries.entries()) {
+      await db.query(`insert into public.leads(name,phone,created_by,assignee_id,stage_id,closure_fee,expected_closure_date,is_archived)
+        values($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [`Fixture ${index}`, `888888${String(index).padStart(4, "0")}`, people[0][0], who ? people[who - 1][0] : null, stage(name), amount, date, archived]);
+    }
+    const call = async (person, args = [], verified = true, dates = ["2026-12-01", "2026-12-31"]) => {
+      const id = people[person - 1][0];
+      await db.exec("savepoint pipeline_call");
+      try {
+        await db.exec("set local role authenticated");
+        await db.query("select set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: id, session_id: verified ? id : sessions[owner] })]);
+        const row = (await db.query("select public.crm_pipeline_analytics($1,$2,$3,$4,$5,$6,$7) as result",
+          [...dates, ...args, ...[null, null, null, "", 0].slice(args.length)])).rows[0].result;
+        await db.exec("reset role");
+        await db.exec("release savepoint pipeline_call");
+        return row;
+      } catch (error) {
+        await db.exec("rollback to savepoint pipeline_call");
+        await db.exec("release savepoint pipeline_call");
+        throw error;
+      }
+    };
+    const counselor = await call(4);
+    assert.equal(counselor.summary.total, 2);
+    assert.equal(counselor.summary.fee, 125000);
+    assert.equal(counselor.summary.hotFee, 50000);
+    assert.equal(counselor.summary.prospectFee, 75000);
+    assert.equal((await call(4, [people[7][0]])).summary.total, 0, "counselors cannot widen scope through a filter or users.view");
+    const team = await call(3);
+    assert.equal(team.summary.total, 4);
+    assert.equal(team.summary.fee, 247000);
+    assert.equal(team.summary.otherFee, 0);
+    assert.equal(team.breakdown.find(row => row.id === people[3][0]).fee, 125000);
+    const manager = await call(2);
+    assert.equal(manager.summary.total, 7);
+    assert.equal(manager.summary.fee, 563000);
+    assert.equal(manager.summary.noTeamFee, 16000);
+    assert.equal(manager.breakdown.find(row => row.kind === "team" && row.id === people[2][0]).fee, 247000);
+    assert.equal(manager.breakdown.find(row => row.kind === "counselor" && row.id === people[2][0]).fee, 22000);
+    assert.equal((await call(2, [null, null, people[2][0]])).summary.fee, 22000, "owner drilldown includes direct team-lead assignments only");
+    assert.equal(manager.breakdown.find(row => row.kind === "team" && row.id === people[5][0]).fee, 300000);
+    assert.equal(manager.breakdown.find(row => row.kind === "team" && row.id === people[12][0]).total, 0);
+    const selectedTeam = await call(2, [null, people[2][0]]);
+    assert.equal(selectedTeam.summary.fee, 247000);
+    assert.equal((await call(2, [null, people[8][0]])).summary.total, 0, "other managers' teams are inaccessible");
+    const organization = await call(1);
+    assert.equal(organization.summary.total, 9);
+    assert.equal(organization.summary.fee, 662000);
+    assert.equal(organization.summary.otherFee, 9000);
+    assert.equal((await call(1, [null, null, people[3][0]])).summary.fee, 125000);
+    assert.equal((await call(1, [null, null, null, "Fixture 2"])).summary.fee, 100000);
+    assert.equal((await call(1, [null, null, null, "", 50])).leads.length, 0);
+    assert.equal((await call(1, [], true, ["2026-12-01", "2026-12-15"])).summary.fee, 272000);
+    await db.exec("set local role authenticated");
+    await db.query("select set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: people[0][0], session_id: people[0][0] })]);
+    const tableFilter = { id: "", name: "", criteria: [{ id: "pipeline-stages", field: "stage", operator: "in", value: "Hot\nProspect" }], matchMode: "all", query: "", quickView: "All accessible leads" };
+    const tablePage = (await db.query("select public.crm_lead_page($1::jsonb,'UTC',25) as result", [JSON.stringify(tableFilter)])).rows[0].result;
+    await db.exec("reset role");
+    assert.equal(tablePage.ids.length, 11, "the table includes Hot and Prospect leads even without an eligible analytics date or fee");
+    const allCurrentLeads = await call(1, [], true, [null, null]);
+    assert.equal(allCurrentLeads.summary.total, tablePage.ids.length, "analytics include every accessible Hot and Prospect lead regardless of date or invalid fee");
+    assert.equal(allCurrentLeads.summary.invalidFeeCount, 1);
+    assert.equal(allCurrentLeads.leads.find(lead => lead.name === "Fixture 12").fee, null);
+    assert.equal(allCurrentLeads.summary.fee, organization.summary.fee + 999999, "invalid fees are excluded from fee totals");
+    const tableStages = (await db.query("select distinct s.name from public.leads l join public.lead_stages s on s.id=l.stage_id where l.id = any($1::uuid[])", [tablePage.ids])).rows;
+    assert.deepEqual(tableStages.map(row => row.name).sort(), ["Hot", "Prospect"]);
+    await db.exec("set local role authenticated");
+    const selectedOwners = `${people[3][0]},${people[4][0]},__unassigned`;
+    const queryTable = async (count, cursor = null, owners = selectedOwners) => (await db.query(
+      "select public.crm_lead_page($1::jsonb,'UTC',2,$2::timestamptz,$3::uuid,$4,$5,'','name',0,$6::jsonb) result",
+      [JSON.stringify(tableFilter), cursor?.createdAt ?? null, cursor?.id ?? null, count, owners, JSON.stringify(cursor ?? {})],
+    )).rows[0].result;
+    assert.equal((await queryTable(true)).total, 6);
+    const pagedIds = [];
+    let cursor = null, page;
+    do {
+      page = await queryTable(false, cursor);
+      pagedIds.push(...page.ids);
+      cursor = page.nextCursor;
+    } while (page.hasMore);
+    assert.equal(pagedIds.length, 6);
+    assert.equal(new Set(pagedIds).size, 6, "multi-owner cursors do not duplicate records");
+    await db.query("select set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: people[4][0], session_id: people[4][0] })]);
+    assert.equal((await queryTable(true)).total, 1, "selected owners cannot widen the caller's scope");
+    await db.exec("reset role");
+    assert.equal((await call(14)).summary.fee, 662000);
+    await db.query("insert into public.user_permission_overrides(user_id,permission_key,allowed) values($1,'users.view',false)", [people[13][0]]);
+    assert.equal((await call(14)).summary.fee, 563000, "an admin without users.view remains in their reporting scope");
+    await assert.rejects(call(4, [], false), /Pipeline and lead access required/);
+    await assert.rejects(call(12), /Invalid pipeline request/);
+    await assert.rejects(call(1, [], true, ["2026-12-31", "2026-12-01"]), /Invalid pipeline request/);
+    await assert.rejects(call(1, [], true, [null, "2026-12-31"]), /Invalid pipeline request/);
+    await assert.rejects(call(1, [], true, ["2026-12-01", null]), /Invalid pipeline request/);
+    await db.query(`insert into public.leads(name,phone,created_by,assignee_id,stage_id,closure_fee,expected_closure_date)
+      select 'Page fixture ' || i, '777777' || lpad(i::text,4,'0'), $1, $2, $3, 1, '2026-12-15'::date
+      from generate_series(1,55) i`, [people[0][0], people[3][0], stage("Hot")]);
+    await db.exec("set local role authenticated");
+    await db.query("select set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: people[0][0], session_id: people[0][0] })]);
+    const filteredTable = { ...tableFilter, query: "Page fixture" };
+    const pagedTable = async (count, after = null) => (await db.query(
+      "select public.crm_lead_page($1::jsonb,'UTC',25,$2::timestamptz,$3::uuid,$4,$5,$6,'newest',0,$7::jsonb) result",
+      [JSON.stringify(filteredTable), after?.createdAt ?? null, after?.id ?? null, count, selectedOwners, stage("Hot"), JSON.stringify(after ?? {})],
+    )).rows[0].result;
+    assert.equal((await pagedTable(true)).total, 55, "total counts all matching pages, not only the first 25");
+    const firstTablePage = await pagedTable(false);
+    const secondTablePage = await pagedTable(false, firstTablePage.nextCursor);
+    const thirdTablePage = await pagedTable(false, secondTablePage.nextCursor);
+    assert.deepEqual([firstTablePage.ids.length, secondTablePage.ids.length, thirdTablePage.ids.length], [25, 25, 5]);
+    assert.equal(new Set([...firstTablePage.ids, ...secondTablePage.ids, ...thirdTablePage.ids]).size, 55);
+    await db.exec("reset role");
+    const first = await call(1);
+    const second = await call(1, [null, null, null, "", 50]);
+    assert.equal(first.summary.total, 64);
+    assert.equal(first.summary.fee, 662055);
+    assert.equal(first.leads.length, 50);
+    assert.equal(first.hasMore, true);
+    assert.equal(second.leads.length, 14);
+    assert.equal(second.hasMore, false);
+    assert.equal(new Set([...first.leads, ...second.leads].map(lead => lead.id)).size, 64);
+    for (const [index, date] of ["2026-12-01", "2026-11-25", null, null, null, null].entries()) {
+      await db.query(`insert into public.leads(name,phone,created_by,assignee_id,stage_id,closure_fee,expected_closure_date)
+        values($1,$2,$3,$4,$5,0,$6)`, [`All dates fixture ${index}`, `666666${String(index).padStart(4, "0")}`, people[0][0], people[3][0], stage("Hot"), date]);
+    }
+    const allDateArgs = [null, people[2][0], null, "All dates fixture"];
+    const allDates = await call(1, allDateArgs, true, [null, null]);
+    assert.equal(allDates.summary.total, 6);
+    assert.equal(allDates.summary.hotCount, 6);
+    assert.equal(allDates.leads.filter(lead => lead.date === null).length, 4);
+    assert.equal((await call(1, allDateArgs)).summary.total, 1);
+    const counselorArgs = [null, null, null, "All dates fixture"];
+    assert.equal((await call(4, counselorArgs, true, [null, null])).summary.total, 6);
+    assert.equal((await call(10, counselorArgs, true, [null, null])).summary.total, 0);
+
+    await db.query("update public.profiles set full_name=$1 where id = any($2::uuid[])", ["Same Manager", [people[1][0], people[7][0]]]);
+    await db.query("update public.profiles set full_name=$1 where id = any($2::uuid[])", ["Same Team", [people[2][0], people[8][0]]]);
+    await db.query("update public.profiles set full_name=case when id=$1 then ' Same Counselor ' else 'same counselor' end where id = any($2::uuid[])", [people[3][0], [people[3][0], people[9][0]]]);
+    const beforeDeletion = await call(1);
+    await db.query("update public.profiles set status='inactive', deleted_at=now() where id=$1", [people[4][0]]);
+    const grouped = await call(1);
+    assert.equal(grouped.summary.total, beforeDeletion.summary.total, "deleted users' leads remain in overall totals");
+    assert.equal(grouped.summary.fee, beforeDeletion.summary.fee);
+    assert.equal(grouped.summary.otherCount, beforeDeletion.summary.otherCount + 1);
+    assert.ok(!grouped.options.some(option => option.id === people[4][0]));
+    assert.ok(!grouped.breakdown.some(row => row.id === people[4][0]));
+    assert.ok((await call(1, [null, null, null, "Fixture 2"])).leads.some(lead => lead.owner === "Deleted user"));
+    for (const [kind, id] of [["manager", people[1][0]], ["team", people[2][0]], ["counselor", people[3][0]]]) {
+      assert.equal(grouped.breakdown.filter(row => row.kind === kind && row.id === id).length, 1);
+    }
+    const counselorGroup = grouped.breakdown.find(row => row.kind === "counselor" && row.id === people[3][0]);
+    assert.equal(counselorGroup.name, "Same Counselor");
+    assert.equal(counselorGroup.total, 59);
+    assert.equal((await call(1, [null, null, people[3][0]])).summary.total, 59);
+    assert.equal((await call(1, [people[1][0]])).summary.total, 64);
+    assert.equal((await call(1, [null, people[2][0]])).summary.total, 61);
+    assert.equal((await call(1, [null, people[2][0], people[3][0]])).summary.total, 59);
+    assert.equal((await call(1, [null, people[8][0]])).summary.total, 0, "non-representative IDs do not widen filters");
+    const restricted = await call(2);
+    assert.equal(restricted.breakdown.find(row => row.kind === "counselor" && row.id === people[3][0]).total, 58);
+    for (let i = 0; i < 6; i++) {
+      await db.query(`insert into public.leads(name,phone,created_by,assignee_id,stage_id,closure_fee)
+        values($1,$2,$3,$4,$5,0)`,
+      [`Owner reconciliation ${i}`, `555555${String(i).padStart(4, "0")}`, people[0][0], people[i === 5 ? 3 : 2][0], stage("Hot")]);
+    }
+    const reconciled = await call(1, [null, people[2][0], null, "Owner reconciliation"], true, [null, null]);
+    assert.equal(reconciled.summary.total, 6);
+    assert.equal(reconciled.breakdown.find(row => row.kind === "manager" && row.id === people[1][0]).total, 6);
+    assert.equal(reconciled.breakdown.find(row => row.kind === "team" && row.id === people[2][0]).total, 6);
+    const directOwners = reconciled.breakdown.filter(row => row.kind === "counselor");
+    assert.equal(directOwners.find(row => row.id === people[2][0]).total, 5);
+    assert.equal(directOwners.find(row => row.id === people[3][0]).total, 1);
+    assert.equal(directOwners.reduce((sum, row) => sum + row.total, 0), 6);
+    const ownerDrilldown = await call(1, [null, people[2][0], people[2][0], "Owner reconciliation"], true, [null, null]);
+    assert.equal(ownerDrilldown.summary.total, 5);
+    assert.equal(ownerDrilldown.breakdown.filter(row => row.kind === "counselor").reduce((sum, row) => sum + row.total, 0), 5);
+  } finally { await db.exec("rollback"); }
+});
+
 test("team leads can enable only matching out-of-bucket DMHCA Sales leads without running stage assignment", async () => {
   await db.transaction(async tx => {
     await tx.exec("savepoint enable_fixture");
@@ -1299,6 +1514,43 @@ test("plus-prefix migration preserves all other lead state and is enforced for s
     assert.deepEqual(created, { phone: "+880987650004", normalized_phone: "880987650004" });
     throw rollback;
   }), error => error === rollback);
+});
+
+test("note editing enforces scope and permissions while preserving images and detecting conflicts", async () => {
+  const image = { filename: "admission.png", type: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6OXsAAAAASUVORK5CYII=" };
+  const noteId = (await asUser(owner, tx => tx.query("select public.add_live_lead_note($1,'Original',$2::jsonb) as id", [source, JSON.stringify([image])]))).rows[0].id;
+  const originalNote = (await db.query("select user_id,created_at,edited_at from public.notes where id=$1", [noteId])).rows[0];
+  assert.equal(originalNote.edited_at, null);
+  const edit = (actor, leadId, note, content, original, verified = true) => asUser(actor, tx => tx.query(
+    "select public.edit_live_lead_note($1,$2,$3,$4) as result", [leadId, note, content, original]), verified);
+  assert.equal((await edit(admin, source, noteId, "Edited by another editor", "Original")).rows[0].result, "updated");
+  const firstEdit = (await db.query("select * from public.notes where id=$1", [noteId])).rows[0];
+  assert.equal(firstEdit.edited_by, admin);
+  assert.equal(firstEdit.edited_by_name, "admin");
+  assert.ok(firstEdit.edited_at);
+  assert.deepEqual(firstEdit.created_at, originalNote.created_at);
+  assert.equal(firstEdit.user_id, originalNote.user_id);
+  assert.equal((await edit(owner, source, noteId, "Stale edit", "Original")).rows[0].result, "conflict");
+  assert.equal((await edit(owner, target, noteId, "Wrong lead", "Edited by another editor")).rows[0].result, "not_found");
+  assert.deepEqual((await db.query("select * from public.notes where id=$1", [noteId])).rows[0], firstEdit, "failed edits preserve content and attribution");
+  assert.equal((await edit(owner, source, noteId, "", "Edited by another editor")).rows[0].result, "updated");
+  const latestEdit = (await db.query("select * from public.notes where id=$1", [noteId])).rows[0];
+  assert.equal(latestEdit.edited_by, owner);
+  assert.equal(latestEdit.edited_by_name, "team_lead");
+  assert.ok(latestEdit.edited_at >= firstEdit.edited_at);
+  await edit(owner, source, noteId, "", "");
+  assert.deepEqual((await db.query("select edited_at from public.notes where id=$1", [noteId])).rows[0].edited_at, latestEdit.edited_at, "saving unchanged text does not replace edit metadata");
+  assert.equal((await db.query("select count(*)::int as count from public.note_images where note_id=$1", [noteId])).rows[0].count, 1);
+  await assert.rejects(edit(outsider, source, noteId, "Forbidden", ""), /scope/);
+  await assert.rejects(edit(owner, source, noteId, "Forbidden", "", false), /permission/);
+  await assert.rejects(edit(owner, source, noteId, "x".repeat(10001), ""), /Invalid note/);
+  await db.query("insert into public.user_permission_overrides(user_id,permission_key,allowed) values($1,'leads.edit',false)", [owner]);
+  try { await assert.rejects(edit(owner, source, noteId, "Forbidden", ""), /permission/); }
+  finally { await db.query("delete from public.user_permission_overrides where user_id=$1 and permission_key='leads.edit'", [owner]); }
+  const plainId = (await db.query("insert into public.notes(lead_id,user_id,content) values($1,$2,'Text') returning id", [source, owner])).rows[0].id;
+  assert.equal((await edit(owner, source, plainId, "\n  ", "Text")).rows[0].result, "empty");
+  assert.equal((await db.query("select content from public.notes where id=$1", [plainId])).rows[0].content, "Text");
+  await db.query("delete from public.notes where id in ($1,$2)", [noteId, plainId]);
 });
 
 test("note images persist atomically, accept image-only notes and follow lead access on read", async () => {

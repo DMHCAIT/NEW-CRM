@@ -469,6 +469,54 @@ test("pipeline starts stage pages before slow profiles finish and never reads un
   assert.equal("columns" in data, false);
 });
 
+test("pipeline table applies Hot and Prospect filtering before paginating, including record-only reads", async () => {
+  const reads = [];
+  let metadataReads = 0;
+  const route = load("src\\app\\api\\leads\\route.ts", {
+    "next/server": { NextResponse: Response },
+    "@/lib/crm-data": {
+      fetchStages: async () => { metadataReads++; return [{ id: "hot", name: "Hot" }, { id: "prospect", name: "Prospect" }]; },
+      fetchProfiles: async () => { metadataReads++; return []; },
+    },
+    "@/lib/server/auth": { ...auth, requireUser: async permission => {
+      assert.equal(permission, "pipeline.view");
+      return { user: { id: "actor" }, supabase: {} };
+    } },
+    "@/lib/live-leads": {}, "@/lib/server/login": {},
+    "@/lib/server/lead-query": { queryParameters: leadQuery.queryParameters, fetchLeadPage: async (_client, query, size) => {
+      reads.push({ query, size });
+      return { leads: [{ id: "match" }], hasMore: false, nextCursor: null };
+    } },
+  });
+  let response = await route.GET(new Request("https://crm.example/api/leads?view=pipeline&layout=table&sort=name"));
+  assert.equal(response.status, 200);
+  assert.equal(reads[0].size, 25);
+  assert.deepEqual(normalized(reads[0].query.filter.criteria), [
+    { id: "pipeline-stages", field: "stage", operator: "in", value: "Hot\nProspect" },
+  ]);
+  assert.equal(reads[0].query.filter.matchMode, "all");
+  assert.equal(reads[0].query.sort, "name");
+  assert.equal((await response.json()).leads[0].id, "match");
+  assert.equal(metadataReads, 2);
+  response = await route.GET(new Request("https://crm.example/api/leads?view=pipeline&layout=table&metadata=0"));
+  assert.equal(response.status, 200);
+  assert.equal(metadataReads, 2);
+  assert.equal(reads[1].query.filter.criteria[0].value, "Hot\nProspect");
+  const firstOwner = "10000000-0000-4000-8000-000000000001";
+  const secondOwner = "10000000-0000-4000-8000-000000000002";
+  response = await route.GET(new Request(`https://crm.example/api/leads?view=pipeline&layout=table&count=1&owner=${firstOwner}&owner=${secondOwner}&owner=__unassigned&owner=${firstOwner}`));
+  assert.equal(response.status, 200);
+  assert.equal(reads[2].query.owner, `${firstOwner},${secondOwner},__unassigned`);
+  assert.equal(reads[2].query.countOnly, true);
+  assert.equal(reads[2].query.filter.criteria[0].value, "Hot\nProspect");
+  response = await route.GET(new Request("https://crm.example/api/leads?view=pipeline&layout=table&owner=invalid"));
+  assert.equal(response.status, 400);
+  const custom = { ...base().filter, criteria: [{ id: "one", field: "name", operator: "is", value: "Alice" }] };
+  response = await route.GET(new Request(`https://crm.example/api/leads?view=pipeline&layout=table&filter=${encodeURIComponent(JSON.stringify(custom))}`));
+  assert.equal(response.status, 400);
+  assert.equal(reads.length, 3);
+});
+
 test("editor choices are loaded separately with lead permission and include only active editors", async () => {
   const scopedClient = {};
   let allowed = true, reads = 0;

@@ -1,5 +1,3 @@
-import { readSheet } from "read-excel-file/browser";
-
 export const MAX_LEAD_IMPORT_ROWS = 200_000;
 export const MAX_LEAD_IMPORT_FILE_BYTES = 50_000_000;
 export const IMPORT_HEADERS = ["name", "countryCode", "phone", "email", "country", "qualification", "speciality", "category", "course", "source", "stage", "assignee", "expectedClosureFee", "expectedClosureDate", "altPhone", "followUpAt", "billingAddress", "note"] as const;
@@ -18,6 +16,7 @@ function csvCell(value: string) {
 export async function parseLeadSpreadsheet(file: Pick<File, "name" | "text" | "arrayBuffer">, customFields: string[] = []) {
   if (file.name.toLowerCase().endsWith(".csv")) return parseLeadCsv(await file.text(), customFields);
   if (!file.name.toLowerCase().endsWith(".xlsx")) throw new Error("Choose a CSV or Excel .xlsx file.");
+  const { readSheet } = await import("read-excel-file/browser");
   const rows = await readSheet(await file.arrayBuffer(), 1);
   if (rows.length > MAX_LEAD_IMPORT_ROWS + 1) throw new Error(`Import at most ${MAX_LEAD_IMPORT_ROWS.toLocaleString()} leads at a time.`);
   return mapLeadRecords(rows, customFields);

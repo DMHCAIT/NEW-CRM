@@ -7,14 +7,14 @@ import type { CurrentUser, Lead } from "@/lib/types";
 
 const attemptSchema = z.object({
   claimed: z.boolean(),
-  id: z.string().uuid(),
+  id: z.guid(),
   status: z.enum(["requesting", "accepted", "rejected", "unknown"]),
   provider_request_id: z.string().nullable(),
 });
 const acceptedMessage = "TeleCMI accepted the call request. Answer your TeleCMI agent device to connect the lead. Connection is not yet confirmed.";
 
 export async function initiateTelecmiCall(lead: Lead, user: CurrentUser, requestId: unknown) {
-  const parsedId = z.string().uuid().safeParse(requestId);
+  const parsedId = z.guid().safeParse(requestId);
   if (!parsedId.success) throw new HttpError(400, "A valid call request ID is required.");
   const number = leadCallNumber(lead.phone, lead.countryCode);
   if (!number) throw new HttpError(400, "This lead has no valid phone number.");

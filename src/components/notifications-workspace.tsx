@@ -30,7 +30,7 @@ export function NotificationsWorkspace() {
       finally { if (requestGeneration === generation) pending = false; }
     }
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 15000);
+    const timer = window.setInterval(() => void refresh(), 30000);
     document.addEventListener("visibilitychange", refresh);
     const unsubscribe = subscribeApiWrites(() => { generation++; pending = false; void refresh(); }, "completed");
     return () => { active = false; window.clearInterval(timer); unsubscribe(); document.removeEventListener("visibilitychange", refresh); };

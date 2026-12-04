@@ -76,6 +76,35 @@ test("image notes use one atomic RPC, allow images without text and retain text-
   assert.equal(writes.length, 0);
 });
 
+test("editing a note checks lead access, validates input and reports conflicts", async () => {
+  let result = "updated", visible = true, allowed = true;
+  const writes = [];
+  const route = load("src\\app\\api\\leads\\[id]\\actions\\route.ts", {
+    "next/server": { NextResponse: Response },
+    "@/lib/crm-data": { fetchLeadScope: async () => visible ? { isArchived: false } : null },
+    "@/lib/server/auth": { ...auth, requireUser: async permission => {
+      assert.equal(permission, "leads.edit");
+      if (!allowed) throw new HttpError(403, "Denied");
+      return { user: { id: "owner" }, supabase: { rpc: async (name, args) => { writes.push({ name, args }); return { data: result, error: null }; } } };
+    } },
+  });
+  const send = body => route.POST(new Request("http://crm.test/api/leads/lead/actions", { method: "POST", body: JSON.stringify({ action: "edit_note", noteId: "note", content: " Updated ", originalContent: "Original", ...body }) }), { params: Promise.resolve({ id: "lead" }) });
+  assert.equal((await send({})).status, 200);
+  assert.deepEqual(writes.pop(), { name: "edit_live_lead_note", args: { p_lead_id: "lead", p_note_id: "note", p_content: "Updated", p_original_content: "Original" } });
+  for (const [value, status] of [["conflict", 409], ["not_found", 404], ["empty", 400], ["unexpected", 500]]) {
+    result = value;
+    assert.equal((await send({})).status, status);
+  }
+  writes.length = 0;
+  assert.equal((await send({ content: "x".repeat(10001) })).status, 400);
+  assert.equal((await send({ originalContent: null })).status, 400);
+  visible = false;
+  assert.equal((await send({})).status, 404);
+  visible = true; allowed = false;
+  assert.equal((await send({})).status, 403);
+  assert.equal(writes.length, 0);
+});
+
 test("note image downloads require lead view permission, lead scope and a matching image relationship", async () => {
   for (const scenario of ["success", "denied", "hidden", "archived", "missing", "failure"]) {
     const filters = [];
@@ -112,6 +141,33 @@ function elements(node) {
   if (Array.isArray(node)) return node.flatMap(elements);
   return [node, ...elements(node.props?.children)];
 }
+test("note editing keeps drafts on failure and does not expose edit controls in read-only mode", async () => {
+  const states = [], refs = [], saves = [];
+  let stateIndex = 0, refIndex = 0, fail = true;
+  const Component = load("src\\components\\lead-note-text.tsx", { react: {
+    ...React,
+    useState(initial) { const key = stateIndex++; if (!(key in states)) states[key] = initial; return [states[key], value => { states[key] = value; }]; },
+    useRef(initial) { const key = refIndex++; return refs[key] ?? (refs[key] = { current: initial }); },
+  } }).LeadNoteText;
+  const render = (canEdit = true) => {
+    stateIndex = 0; refIndex = 0;
+    return Component({ content: "Original", hasImages: false, canEdit, disabled: false, onSave: async (...args) => {
+      saves.push(args); if (fail) throw new Error("Conflict: reload first.");
+    } });
+  };
+  assert.ok(!elements(render(false)).some(node => node.type === "button"));
+  elements(render()).find(node => node.type === "button").props.onClick();
+  elements(render()).find(node => node.type === "textarea").props.onChange({ target: { value: " Updated " } });
+  assert.ok(!elements(render(false)).some(node => node.type === "textarea" || node.type === "button"), "an open editor is hidden if the note is no longer editable");
+  await render().props.onSubmit({ preventDefault() {} });
+  assert.match(elements(render()).find(node => node.props?.role === "alert").props.children, /Conflict/);
+  assert.equal(elements(render()).find(node => node.type === "textarea").props.value, " Updated ");
+  fail = false;
+  await render().props.onSubmit({ preventDefault() {} });
+  assert.deepEqual(saves, [["Updated", "Original"], ["Updated", "Original"]]);
+  assert.ok(!elements(render()).some(node => node.type === "textarea"));
+});
+
 function composer({ fail = false, disabled = false, save } = {}) {
   const states = [], refs = [], saves = [];
   let stateIndex = 0, refIndex = 0, content = "", images = [];

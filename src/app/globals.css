@@ -18,7 +18,7 @@
 
 * { box-sizing: border-box; }
 html, body { min-height: 100%; }
-body { margin: 0; background: var(--canvas); color: var(--text); font-family: Inter, Arial, sans-serif; font-size: 14px; text-rendering: optimizeLegibility; font-synthesis: none; }
+body { margin: 0; background: var(--canvas); color: var(--text); font-family: Arial, "Segoe UI", sans-serif; font-size: 14px; text-rendering: optimizeLegibility; font-synthesis: none; }
 button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 a { color: inherit; text-decoration: none; }
@@ -533,6 +533,8 @@ label.form-field { display: grid; align-content: start; gap: 7px; min-width: 0; 
 :root body .data-table tbody tr:nth-child(even):not(:hover) { background-color: #fafcff; }
 
 .section-loading > [role="status"] { margin: 0 0 18px; color: var(--muted); }
+.navigation-progress { height: 3px; margin: -24px -28px 18px; overflow: hidden; color: transparent; background: linear-gradient(90deg, #5b7196 25%, #a8b5c9 50%, #5b7196 75%) 0 0 / 200% 100%; animation: navigation-progress 900ms linear infinite; }
+@keyframes navigation-progress { to { background-position: -200% 0; } }
 .section-content { display: contents; }
 .section-content[hidden] { display: none; }
 .notification-bell { position: relative; }

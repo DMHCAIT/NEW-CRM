@@ -8,17 +8,17 @@ const calendarDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }, "Invalid invoice date");
 export const invoiceInput = z.object({
-  lead_id: z.string().uuid(),
-  course_id: z.preprocess(value => value === "" ? undefined : value, z.string().uuid().optional()),
+  lead_id: z.guid(),
+  course_id: z.preprocess(value => value === "" ? undefined : value, z.guid().optional()),
   company_code: z.enum(["DMHCA", "IBMP"]).optional(),
   currency: z.enum(["INR", "USD"]).default("INR"),
   billing_address: z.string().trim().max(2000).optional(),
   document_details: invoiceDocumentDetails.optional(),
   save_billing_address: z.boolean().default(false),
   installment_amount: money.optional(),
-  request_id: z.string().uuid().optional(),
+  request_id: z.guid().optional(),
   installments: z.array(z.object({ amount: money.refine(value => value >= 1, "Each installment must be at least one currency unit."), invoice_date: calendarDate })).min(1).max(36).optional(),
-  parent_invoice_id: z.preprocess((value) => value === "" ? undefined : value, z.string().uuid().nullable().optional()),
+  parent_invoice_id: z.preprocess((value) => value === "" ? undefined : value, z.guid().nullable().optional()),
   description: z.string().trim().min(1).max(500).default("Catalog course"),
   quantity: z.coerce.number().positive().max(10000).refine(twoDecimals, "Use at most two decimal places.").default(1),
   unit_price: money.default(0),
@@ -76,7 +76,7 @@ export const meetingInput = z.object({
   duration_min: z.coerce.number().int().min(1).max(480),
   provider: z.enum(["internal", "zoom"]),
   agenda: z.string().trim().max(2000).optional().default(""),
-  attendee_ids: z.array(z.string().uuid()).max(200).optional().default([]),
+  attendee_ids: z.array(z.guid()).max(200).optional().default([]),
   attendee_roles: z.array(z.enum(["counselor", "team_lead", "manager", "admin", "super_admin"])).max(5).optional().default([]),
 }).superRefine((value, ctx) => {
   if (value.provider === "zoom" && value.duration_min > 40)

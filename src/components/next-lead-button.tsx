@@ -11,9 +11,10 @@ import { emptyFilter, leadQueryPath } from "@/lib/live-leads-client";
 import type { LeadPage } from "@/lib/server/lead-query";
 import type { Lead } from "@/lib/types";
 import { finishLeavingLeadAssignments } from "@/lib/lead-stage-assignment";
+import { leadDetailHref } from "@/lib/lead-return";
 
-export function NextLeadButton({ lead, disabled, isSaving }: {
-  lead: Lead; disabled: boolean; isSaving: () => boolean;
+export function NextLeadButton({ lead, disabled, isSaving, returnTo }: {
+  lead: Lead; disabled: boolean; isSaving: () => boolean; returnTo?: string;
 }) {
   const router = useRouter();
   const navigation = useLeadNavigation();
@@ -61,7 +62,7 @@ export function NextLeadButton({ lead, disabled, isSaving }: {
       if (!nextLead) setAtEnd(true);
       else {
         await finishLeavingLeadAssignments(`/leads/${nextLead.id}`);
-        if (mounted.current) router.push(`/leads/${nextLead.id}`);
+        if (mounted.current) router.push(returnTo ? leadDetailHref(nextLead.id, returnTo) : `/leads/${nextLead.id}`);
       }
     } catch (e) {
       if (mounted.current) setError(e instanceof Error ? e.message : "Could not open the next lead.");

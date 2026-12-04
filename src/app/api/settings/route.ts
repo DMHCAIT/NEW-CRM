@@ -12,7 +12,7 @@ const sortPicklists = (picklists: Record<(typeof LEAD_PICKLIST_KEYS)[number], st
   Object.fromEntries(LEAD_PICKLIST_KEYS.map((key) => [key, [...picklists[key]].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))]));
 
 const settingsSchema = z.object({
-  stages: z.array(z.object({ id: z.string().uuid().optional(), name: z.string().trim().min(1).max(100), is_terminal: z.boolean() })).min(1).max(100),
+  stages: z.array(z.object({ id: z.guid().optional(), name: z.string().trim().min(1).max(100), is_terminal: z.boolean() })).min(1).max(100),
   settings: z.object({
     duplicateFields: z.enum(["phone_email", "phone", "email"]),
     creationPolicy: z.enum(["block", "warn", "allow"]),

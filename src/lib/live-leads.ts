@@ -25,7 +25,7 @@ export const leadConfiguration = z.object({
     category: z.array(z.string().trim().min(1).max(100)).default(DEFAULT_LEAD_PICKLISTS.category),
     course: z.array(z.string().trim().min(1).max(200)).default(DEFAULT_LEAD_PICKLISTS.course),
     source: z.array(z.string().trim().min(1).max(100)).default(DEFAULT_LEAD_PICKLISTS.source),
-  }).default(DEFAULT_LEAD_PICKLISTS),
+  }).prefault(DEFAULT_LEAD_PICKLISTS),
 });
 export type LeadConfiguration = z.infer<typeof leadConfiguration>;
 export async function fetchLeadConfiguration(client: SupabaseClient): Promise<LeadConfiguration> {
@@ -36,7 +36,7 @@ export async function fetchLeadConfiguration(client: SupabaseClient): Promise<Le
   dbError(error); dbError(observed.error);
   const parsed = leadConfiguration.safeParse(data?.value ?? {});
   if (!parsed.success) throw new HttpError(500, "Lead configuration is invalid. Contact an administrator.");
-  const discovered = z.record(z.array(z.string().trim().min(1).max(200))).safeParse(observed.data?.value ?? {});
+  const discovered = z.record(z.string(), z.array(z.string().trim().min(1).max(200))).safeParse(observed.data?.value ?? {});
   if (!discovered.success) throw new HttpError(500, "Observed lead picklists are invalid. Contact an administrator.");
   for (const key of LEAD_PICKLIST_KEYS) {
     const values = [...parsed.data.picklists[key], ...(discovered.data[key] ?? [])];
@@ -89,7 +89,7 @@ export function validateNewLeadFields(input: ReturnType<typeof parseLead>, confi
 }
 
 export function uuid(value: string) {
-  if (!z.string().uuid().safeParse(value).success) throw new HttpError(400, "Invalid record ID.");
+  if (!z.guid().safeParse(value).success) throw new HttpError(400, "Invalid record ID.");
   return value;
 }
 

@@ -8,15 +8,16 @@ const id = "10000000-0000-4000-8000-000000000001";
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
-function fixture({ missingLead = false, denied = false, errorTable, mailboxError = false,
+function fixture({ missingLead = false, denied = false, errorTable, mailboxError = false, leadGate, metadataGate, authorError = false, missingAuthor = false,
   role = "admin", permissions = ["leads.view"], stage = "Closed Won", archived = false, merged = false } = {}) {
   const reads = [];
   const metadataReads = [];
   let mailboxReads = 0;
   let duplicateReads = 0;
   const modifierReads = [];
+  const authorReads = [];
   const rows = {
-    notes: [{ id: "note", content: "Private note" }],
+    notes: [{ id: "note", content: "Private note", user_id: "former-author", edited_by_name: "Latest editor" }],
     emails: [{ id: "email", body: "Private message" }],
     activities: [{ id: "activity", type: "updated" }],
     leads: { custom_fields: {}, call_schedule_revision: 0 },
@@ -46,9 +47,9 @@ function fixture({ missingLead = false, denied = false, errorTable, mailboxError
   const mocks = {
     "next/server": { NextResponse: { json: (body, options) => Response.json(body, options) } },
     "@/lib/crm-data": {
-      fetchLead: async () => missingLead ? null : { id, stage, isArchived: archived, mergedIntoId: merged ? "merged-record" : undefined },
-      fetchProfiles: async () => { metadataReads.push("profiles"); return []; },
-      fetchStages: async () => { metadataReads.push("stages"); return []; },
+      fetchLead: async () => { if (leadGate) await leadGate; return missingLead ? null : { id, stage, isArchived: archived, mergedIntoId: merged ? "merged-record" : undefined }; },
+      fetchProfiles: async () => { metadataReads.push("profiles"); if (metadataGate) await metadataGate; return []; },
+      fetchStages: async () => { metadataReads.push("stages"); if (metadataGate) await metadataGate; return []; },
     },
     "@/lib/server/auth": {
       HttpError,
@@ -61,7 +62,7 @@ function fixture({ missingLead = false, denied = false, errorTable, mailboxError
     },
     "@/lib/live-leads": {
       uuid: value => value,
-      fetchLeadConfiguration: async () => { metadataReads.push("configuration"); return { fields: [] }; },
+      fetchLeadConfiguration: async () => { metadataReads.push("configuration"); if (metadataGate) await metadataGate; return { fields: [] }; },
       dbError: error => { if (error) throw error; },
     },
     "@/lib/server/login": {},
@@ -69,7 +70,17 @@ function fixture({ missingLead = false, denied = false, errorTable, mailboxError
       modifierReads.push(ids);
       return [{ modifier_id: "outside", full_name: "Outside Editor" }];
     } },
-    "@/lib/supabase/server": { getSupabaseAdminClient: () => ({}) },
+    "@/lib/supabase/server": { getSupabaseAdminClient: () => ({ from(table) {
+      assert.equal(table, "profiles");
+      return { select(columns) {
+        assert.equal(columns, "id,full_name");
+        return { in(column, ids) {
+          assert.equal(column, "id");
+          authorReads.push(ids);
+          return { returns: async () => ({ data: missingAuthor ? [] : [{ id: "former-author", full_name: "Original Author" }], error: authorError ? new Error("Author lookup failed") : null }) };
+        } };
+      } };
+    } }) },
     "@/lib/server/operational-gmail": { currentGmailMailbox: async () => {
       mailboxReads++;
       if (mailboxError) throw new Error("Mailbox unavailable.");
@@ -82,7 +93,7 @@ function fixture({ missingLead = false, denied = false, errorTable, mailboxError
   const api = {};
   new Function("exports", "require", source)(api, name => mocks[name] ?? require(name));
   return {
-    reads, metadataReads, modifierReads, mailboxReads: () => mailboxReads, duplicateReads: () => duplicateReads,
+    reads, metadataReads, modifierReads, authorReads, mailboxReads: () => mailboxReads, duplicateReads: () => duplicateReads,
     get: suffix => api.GET(new Request(`https://crm.example/api/leads/${id}${suffix}`), { params: Promise.resolve({ id }) }),
   };
 }
@@ -106,6 +117,29 @@ test("initial overview omits note/email bodies, activity and mailbox work while 
     assert.deepEqual(read.options, { count: "exact", head: true });
     assert.deepEqual(read.filters, [["lead_id", id]]);
   }
+});
+
+test("overview starts shared metadata while the scoped lead read is still pending", async () => {
+  let release;
+  const leadGate = new Promise(resolve => { release = resolve; });
+  const f = fixture({ leadGate });
+  const response = f.get("?section=overview");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.metadataReads.sort(), ["configuration", "profiles", "stages"]);
+  assert.equal(f.reads.length, 0, "related records wait for the lead scope check");
+  release();
+  assert.equal((await response).status, 200);
+});
+
+test("slow metadata does not delay authorized lead-related reads", async () => {
+  let release;
+  const metadataGate = new Promise(resolve => { release = resolve; });
+  const f = fixture({ metadataGate });
+  const response = f.get("?section=overview");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(f.reads.some(read => read.table === "scheduled_calls"));
+  release();
+  assert.equal((await response).status, 200);
 });
 
 test("record-only details skip all shared metadata reads but preserve scope and current identity", async () => {
@@ -147,6 +181,39 @@ test("record and call timelines explicitly opt in to activity reads", async () =
     const data = await (await f.get(`?section=${section}&history=1`)).json();
     assert.equal(data.activities.length, 1);
     assert.equal(f.mailboxReads(), 0);
+  }
+});
+
+test("note sections resolve original authors without relying on active assignment metadata", async () => {
+  for (const suffix of ["?section=note&metadata=0", "?section=workspace&metadata=0"]) {
+    const f = fixture();
+    const response = await f.get(suffix);
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.notes[0].author_name, "Original Author");
+    assert.equal(data.notes[0].edited_by_name, "Latest editor");
+    assert.deepEqual(f.authorReads, [["former-author"]]);
+    assert.deepEqual(f.metadataReads, []);
+    assert.equal("profiles" in data, false, "historical authors do not become assignment options");
+  }
+});
+
+test("note author lookup errors are explicit and a missing profile never becomes the editor", async () => {
+  const failed = fixture({ authorError: true });
+  const response = await failed.get("?section=note");
+  assert.equal(response.status, 500);
+  assert.match((await response.json()).error, /Author lookup failed/);
+  const missing = fixture({ missingAuthor: true });
+  const data = await (await missing.get("?section=note")).json();
+  assert.equal(data.notes[0].author_name, null);
+  assert.equal(data.notes[0].edited_by_name, "Latest editor");
+  const overview = fixture();
+  await overview.get("?section=overview");
+  assert.deepEqual(overview.authorReads, [], "count-only requests do not read author profiles");
+  for (const options of [{ missingLead: true }, { denied: true }]) {
+    const f = fixture(options);
+    assert.ok((await f.get("?section=note")).status >= 400);
+    assert.deepEqual(f.authorReads, [], "inaccessible notes do not authorize a profile lookup");
   }
 });
 

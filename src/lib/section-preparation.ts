@@ -1,11 +1,13 @@
 import { navigationItems } from "@/lib/navigation";
+import { pipelineAnalyticsPath } from "@/lib/pipeline-analytics";
 import type { CurrentUser } from "@/lib/types";
 
 export function sectionReadPaths(href: string, user: CurrentUser) {
   const params = new URLSearchParams({ timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
-  if (href === "/leads") params.set("pageSize", "100");
-  if (href === "/pipeline") params.set("view", "pipeline");
-  if (href === "/leads" || href === "/pipeline") return [`/api/leads?${params}`];
+  if (href === "/leads") return [`/api/leads?${params}`];
+  if (href === "/pipeline" && user.permissions.includes("leads.view")) {
+    return [pipelineAnalyticsPath("", "")];
+  }
   const paths: Record<string, string[]> = {
     "/notifications": ["/api/notifications"],
     "/meetings": ["/api/meetings"], "/invoices": ["/api/invoices"],

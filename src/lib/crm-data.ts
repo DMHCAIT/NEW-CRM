@@ -153,6 +153,12 @@ export async function fetchLead(client: SupabaseClient, id: string): Promise<Lea
   return fallback.data ? mapLead(fallback.data) : null;
 }
 
+export async function fetchLeadScope(client: SupabaseClient, id: string): Promise<{ id: string; isArchived: boolean } | null> {
+  const { data, error } = await client.from("leads").select("id,is_archived").eq("id", id).maybeSingle();
+  if (error) throw new Error(error.message);
+  return data ? { id: data.id, isArchived: data.is_archived } : null;
+}
+
 export async function fetchStages(client: SupabaseClient, options: { includeInactive?: boolean } = {}): Promise<StageRow[]> {
   let query = client.from("lead_stages").select("id,name,sort_order,is_active,is_terminal,color").order("sort_order");
   if (!options.includeInactive) query = query.eq("is_active", true);
@@ -266,7 +272,14 @@ export async function apiRequest<T = unknown>(path: string, init: { method?: str
   if (browserRead) {
     const prepared = preparedBrowserReads.get(path);
     preparedBrowserReads.delete(path);
-    if (!init.forceFresh && init.usePrefetched && prepared && Date.now() < prepared.expiresAt) return prepared.promise as Promise<T>;
+    if (!init.forceFresh && init.usePrefetched && prepared && Date.now() < prepared.expiresAt) {
+      // Share a completed handoff during concurrent mounts and Strict Mode effect replay.
+      pendingBrowserReads.set(path, prepared.promise);
+      try { return await prepared.promise as T; }
+      finally {
+        if (pendingBrowserReads.get(path) === prepared.promise) pendingBrowserReads.delete(path);
+      }
+    }
     const saved = init.forceFresh ? undefined : getCachedApiRead<T>(path, maxAgeMs);
     if (saved !== undefined) return saved;
     browserReads.delete(path);

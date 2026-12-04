@@ -22,7 +22,7 @@ export async function PATCH(request: Request) {
   try {
     checkOrigin(request);
     const { supabase, user } = await requireUser();
-    const parsed = z.object({ id: z.string().uuid() }).safeParse(await readJson(request));
+    const parsed = z.object({ id: z.guid() }).safeParse(await readJson(request));
     if (!parsed.success) throw new HttpError(400, "Choose a valid notification.");
     const { data, error } = await supabase.from("notifications").update({ is_read: true }).eq("id", parsed.data.id)
       .eq("user_id", user.id).select("id").maybeSingle();

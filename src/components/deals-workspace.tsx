@@ -7,6 +7,7 @@ import { DealFiltersForm } from "@/components/deal-filters";
 import { initials, StageBadge } from "@/components/lead-helpers";
 import { apiRequest, errorMessage } from "@/lib/crm-data";
 import { dealPageHref, parseDealQuery, type DealFilters } from "@/lib/deal-filters";
+import { leadDetailHref } from "@/lib/lead-return";
 import { dealPageSize, filterDealSnapshot, type DealWorkspaceData } from "@/lib/deals";
 
 export function DealsWorkspace({ initialData }: { initialData: DealWorkspaceData }) {
@@ -123,7 +124,7 @@ export function DealsWorkspace({ initialData }: { initialData: DealWorkspaceData
         }}>Retry update</button></div>}
       <div className="table-wrap"><table className="data-table deals-table"><caption className="sr-only">Converted leads and their contact, course and stage details</caption><thead><tr><th scope="col">Lead</th><th scope="col">Contact details</th><th scope="col">Course</th><th scope="col">Stage</th></tr></thead>
         <tbody>{visible.map(lead => <tr key={lead.id}>
-          <td><Link className="deal-name-link" href={`/leads/${lead.id}`} prefetch={false}><span className="avatar deal-avatar" aria-hidden="true">{initials(lead.name)}</span><span>{lead.name}</span></Link></td>
+          <td><Link className="deal-name-link" href={leadDetailHref(lead.id, dealPageHref(filters, page))} prefetch={false}><span className="avatar deal-avatar" aria-hidden="true">{initials(lead.name)}</span><span>{lead.name}</span></Link></td>
           <td><div className="deal-contact"><span><Mail size={13} aria-hidden="true" />{lead.email || "No email provided"}</span><span><Phone size={13} aria-hidden="true" />{lead.phone || "No phone provided"}</span></div></td>
           <td className="deal-course">{lead.course || "No course selected"}</td><td><StageBadge stage={names.get(lead.stage_id) ?? "Unknown stage"} /></td>
         </tr>)}</tbody></table></div>

@@ -9,7 +9,7 @@ export async function DELETE(request: Request) {
     checkOrigin(request);
     const { user, supabase } = await requireUser();
     if (user.profile.role !== "super_admin") throw new HttpError(403, "Only Super Admin can sign out device sessions.");
-    const parsed = z.object({ sessionId: z.string().uuid() }).safeParse(await readJson(request));
+    const parsed = z.object({ sessionId: z.guid() }).safeParse(await readJson(request));
     if (!parsed.success) throw new HttpError(400, "Select a valid device session.");
     const { data: claims, error: claimsError } = await supabase.auth.getClaims();
     if (claimsError) throw claimsError;

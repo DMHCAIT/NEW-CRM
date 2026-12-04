@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { fetchLead } from "@/lib/crm-data";
+import { fetchLead, fetchLeadScope } from "@/lib/crm-data";
 import { HttpError, isEmail, jsonError, readJson, requireString, requireUser } from "@/lib/server/auth";
 import { dbError, uuid } from "@/lib/live-leads";
 import { prepareGmailSend, sendGmailMessage } from "@/lib/server/operational-gmail";
@@ -15,10 +15,18 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     checkOrigin(request);
     const { supabase, user } = await requireUser("leads.edit");
     const id = uuid((await context.params).id);
-    const lead = await fetchLead(supabase, id);
-    if (!lead || lead.isArchived) throw new HttpError(404, "Lead not found.");
-    if (Number(request.headers.get("content-length") ?? 0) > 20_200_000) throw new HttpError(413, "Note attachments exceed the request size limit.");
+    let lead: Awaited<ReturnType<typeof fetchLead>> | null = null;
     const body = await readJson<Record<string, unknown>>(request);
+    if (body.action === "telecmi_call" || body.action === "email") {
+      lead = await fetchLead(supabase, id);
+      if (!lead || lead.isArchived) throw new HttpError(404, "Lead not found.");
+    } else if (["note", "edit_note", "activity", "call_started", "schedule_call", "update_call"].includes(String(body.action))) {
+      const scopedLead = typeof fetchLeadScope === "function"
+        ? await fetchLeadScope(supabase, id)
+        : await fetchLead(supabase, id);
+      if (!scopedLead || scopedLead.isArchived) throw new HttpError(404, "Lead not found.");
+    }
+    if (Number(request.headers.get("content-length") ?? 0) > 20_200_000) throw new HttpError(413, "Note attachments exceed the request size limit.");
     if (body.action === "note") {
       const images = parseNoteImages(body.images);
       const content = images.length && body.content === "" ? "" : requireString(body.content, "Note", 10000);
@@ -26,11 +34,22 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         ? await supabase.rpc("add_live_lead_note", { lead_id: id, note_content: content, images_json: images })
         : await supabase.from("notes").insert({ lead_id: id, user_id: user.id, content });
       dbError(error);
+    } else if (body.action === "edit_note") {
+      const noteId = uuid(requireString(body.noteId, "Note ID", 36));
+      if (typeof body.content !== "string" || body.content.length > 10000 || typeof body.originalContent !== "string") throw new HttpError(400, "Invalid note content.");
+      const { data: result, error } = await supabase.rpc("edit_live_lead_note", {
+        p_lead_id: id, p_note_id: noteId, p_content: body.content.trim(), p_original_content: body.originalContent,
+      });
+      dbError(error);
+      if (result === "not_found") throw new HttpError(404, "Note not found.");
+      if (result === "conflict") throw new HttpError(409, "This note changed since you opened it. Reload the lead and review the latest note before saving.");
+      if (result === "empty") throw new HttpError(400, "A note must contain text or an image.");
+      if (result !== "updated") throw new HttpError(500, "Could not update the note.");
     } else if (body.action === "activity") {
       const { error } = await supabase.from("activities").insert({ lead_id: id, user_id: user.id, type: "manual", description: requireString(body.content, "Activity", 10000) });
       dbError(error);
     } else if (body.action === "telecmi_call") {
-      return NextResponse.json(await initiateTelecmiCall(lead, user, body.requestId));
+      return NextResponse.json(await initiateTelecmiCall(lead!, user, body.requestId));
     } else if (body.action === "call_started") {
       const { error } = await supabase.from("activities").insert({
         lead_id: id, user_id: user.id, type: "call", description: "Phone app opened to call lead",
@@ -56,7 +75,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       const { error } = await supabase.rpc("update_lead_scheduled_call", { lead_id: id, call_id: callId, new_status: body.status, new_time: newTime });
       dbError(error);
     } else if (body.action === "email") {
-      if (!isEmail(lead.email)) throw new HttpError(400, "Lead has no valid email address.");
+      if (!lead || !isEmail(lead.email)) throw new HttpError(400, "Lead has no valid email address.");
       const subject = requireString(body.subject, "Subject", 200);
       const content = requireString(body.content, "Message", 20000);
       if (/[\r\n]/.test(subject)) throw new HttpError(400, "Subject must be a single line.");

@@ -29,7 +29,7 @@ export async function PUT(request: Request) {
     const { supabase } = await requireUser("access.manage");
     const result = z.object({
       role: z.enum(["counselor", "team_lead", "manager", "accounts", "admin"]).optional(),
-      userId: z.string().uuid().optional(), grants: z.record(z.boolean()),
+      userId: z.guid().optional(), grants: z.record(z.string(), z.boolean()),
     }).safeParse(await readJson(request));
     if (!result.success || Boolean(result.data.role) === Boolean(result.data.userId)) throw new HttpError(400, "Choose a role or user and valid permission grants.");
     const { error } = await supabase.rpc("save_access_configuration", {

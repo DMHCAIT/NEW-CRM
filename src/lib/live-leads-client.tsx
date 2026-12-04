@@ -32,6 +32,10 @@ function getLeadListMetadata(maxAgeMs = 30000, read: typeof getCachedApiRead = g
 }
 
 export async function loadLeadListData(path: string, options: { maxAgeMs: number }): Promise<LiveLeadData> {
+  const cached = options.maxAgeMs > 0 ? getCachedApiRead<LiveLeadData>(path, options.maxAgeMs) : undefined;
+  if (cached !== undefined) return cached;
+  const pending = options.maxAgeMs > 0 ? getPendingApiRead<LiveLeadData>(path) : undefined;
+  if (pending) return pending;
   const basePath = leadQueryPath(emptyFilter(), { pageSize: 100 });
   const metadata = options.maxAgeMs > 0 ? getLeadListMetadata(options.maxAgeMs) : undefined;
   if (!metadata || path === basePath) {
@@ -223,7 +227,7 @@ export function useDebouncedValue<T>(value: T, delay = 120, enabled = true) {
 
 export function leadQueryPath(filter: SavedLeadFilter, options: {
   cursor?: LeadCursor | null; dashboard?: boolean; view?: string; pageSize?: number;
-  owner?: string; stage?: string; sort?: string; offset?: number; count?: boolean;
+  owner?: string; owners?: string[]; stage?: string; sort?: string; offset?: number; count?: boolean;
 } = {}, base = "/api/leads") {
   const params = new URLSearchParams();
   if (filter.criteria.length || filter.query || filter.quickView === "My Leads") params.set("filter", JSON.stringify(filter));
@@ -233,6 +237,7 @@ export function leadQueryPath(filter: SavedLeadFilter, options: {
   if (options.dashboard) params.set("dashboard", "1");
   if (options.view) params.set("view", options.view);
   if (options.owner) params.set("owner", options.owner);
+  for (const owner of options.owners ?? []) params.append("owner", owner);
   if (options.stage) params.set("stage", options.stage);
   if (options.sort && options.sort !== "newest") params.set("sort", options.sort);
   if (options.offset) params.set("offset", String(options.offset));

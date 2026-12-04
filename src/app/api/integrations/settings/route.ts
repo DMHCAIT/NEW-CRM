@@ -35,7 +35,7 @@ export async function POST(request: Request) {
     checkOrigin(request);
     const { user } = await requireUser("integrations.manage");
     assertIntegrationAdmin(user);
-    const input = parseInput(z.object({ provider: providerSchema, action: z.enum(["save", "test", "test_email"]), values: z.record(z.string().max(8192)).default({}), revision: z.string().uuid().nullable(), recipient: z.string().email().optional() }).strict(), await readJson(request));
+    const input = parseInput(z.object({ provider: providerSchema, action: z.enum(["save", "test", "test_email"]), values: z.record(z.string(), z.string().max(8192)).default({}), revision: z.guid().nullable(), recipient: z.string().email().optional() }).strict(), await readJson(request));
     const definition = integrationDefinitions.find(item => item.id === input.provider)!;
     const supplied = input.values ?? {};
     if (Object.keys(supplied).some(key => !definition.fields.some(field => field.key === key))) throw new HttpError(400, "Unknown credential field.");

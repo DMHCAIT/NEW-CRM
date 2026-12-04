@@ -25,7 +25,32 @@ export async function GET(request: Request) {
     const query = queryParameters(params);
     const requestedPageSize = params.has("pageSize") ? Number(params.get("pageSize")) : 50;
     if (![10, 20, 50, 100].includes(requestedPageSize)) throw new HttpError(400, "Choose a page size of 10, 20, 50 or 100.");
+    if (view === "pipeline" && params.get("layout") === "table") {
+      if (query.filter.criteria.length) throw new HttpError(400, "Custom criteria are not supported in the pipeline table.");
+      const owners = [...new Set(params.getAll("owner"))];
+      if (owners.some(owner => owner !== "__unassigned" && !/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(owner))) {
+        throw new HttpError(400, "Invalid pipeline owner.");
+      }
+      const tableQuery = { ...query, owner: owners.join(","), filter: { ...query.filter, matchMode: "all" as const, criteria: [
+        { id: "pipeline-stages", field: "stage" as const, operator: "in" as const, value: "Hot\nProspect" },
+      ] } };
+      if (params.get("metadata") === "0" || query.countOnly) return respond(await fetchLeadPage(supabase, tableQuery, 25));
+      const [stages, profiles, page] = await Promise.all([
+        fetchStages(supabase), fetchProfiles(supabase), fetchLeadPage(supabase, tableQuery, 25),
+      ]);
+      return respond({ ...page, stages, profiles, user });
+    }
     if (params.get("metadata") === "0" || query.countOnly) return respond(await fetchLeadPage(supabase, query, view === "pipeline" ? 25 : requestedPageSize));
+    if (params.get("metadata") === "only") {
+      const [stages, profiles, configuration] = await Promise.all([
+        fetchStages(supabase), fetchProfiles(supabase), fetchLeadConfiguration(supabase),
+      ]);
+      return respond({
+        leads: [], stages, profiles, modifiers: [], user,
+        filters: [], columns: null, configuration,
+        hasMore: false, nextCursor: null,
+      });
+    }
     if (view === "pipeline") {
       const stagesRequest = fetchStages(supabase);
       const [stages, profiles, stagePages] = await Promise.all([

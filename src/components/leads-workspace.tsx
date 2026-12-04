@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowRightLeft, CheckCircle2, Columns3, Download, ListFilter, Plus, Save, Search, Trash2, Users, X } from "lucide-react";
+import { ArrowRightLeft, CheckCircle2, Columns3, Download, ListFilter, Plus, RefreshCw, Save, Search, Trash2, Users, X } from "lucide-react";
 import { SearchableDropdown } from "@/components/searchable-dropdown";
 import { StageBadge } from "@/components/lead-helpers";
 import { useLeadFilterState, useLeadNavigation } from "@/components/lead-filter-state";
@@ -21,14 +21,15 @@ const columnWidths: Partial<Record<LeadColumn, number>> = {
 const columnWidth = (key: LeadColumn) => columnWidths[key] ?? 170;
 const serverDateTimeFormatter = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 
-export function LeadViewBar({ filter, dashboard, title, children }: {
+export function LeadViewBar({ filter, dashboard, title, children, onRefresh, refreshDisabled }: {
   filter: SavedLeadFilter; dashboard: boolean; title: string; children: ReactNode;
+  onRefresh: () => Promise<void>; refreshDisabled: boolean;
 }) {
-  const { data, loading, error, reload } = useLiveLeadData<LeadPage>(leadQueryPath(filter, { dashboard, count: true }));
+  const { data, loading, refreshing, error, reload } = useLiveLeadData<LeadPage>(leadQueryPath(filter, { dashboard, count: true }));
   useEffect(() => subscribeApiWrites(() => { void reload().catch(() => {}); }, "completed"), [reload]);
   const total = data?.total?.toLocaleString();
   return <>
-    <div className="leads-view-bar"><div className="leads-current-view"><ListFilter size={16} aria-hidden="true" /><h2>{title}</h2><span className="leads-view-count" aria-label="Total matching leads" aria-busy={loading}>{total ?? (error ? "Unavailable" : "Counting...")}</span></div><div className="leads-view-actions"><span className="result-count">{total === undefined ? (error ? "Count unavailable" : "Counting matching leads...") : `${total} leads`}</span>{children}</div></div>
+    <div className="leads-view-bar"><div className="leads-current-view"><ListFilter size={16} aria-hidden="true" /><h2>{title}</h2><span className="leads-view-count" aria-label="Total matching leads" aria-busy={loading || refreshing}>{total ?? (error ? "Unavailable" : "Counting...")}</span><button type="button" className="icon-button leads-refresh" aria-label="Refresh leads" title="Refresh leads" disabled={refreshDisabled || loading || refreshing} onClick={() => { void reload().catch(() => {}); void onRefresh().catch(() => {}); }}><RefreshCw size={16} aria-hidden="true" /></button></div><div className="leads-view-actions"><span className="result-count">{total === undefined ? (error ? "Count unavailable" : "Counting matching leads...") : `${total} leads`}</span>{children}</div></div>
     {error && <p className="helper-banner" role="alert">Could not count matching leads: {error} <button className="text-link" onClick={() => void reload().catch(() => {})}>Retry count</button></p>}
   </>;
 }
@@ -72,15 +73,15 @@ export default function LeadsWorkspace({ initialFilter, dashboard = false, initi
   const activeCriteria = filter.criteria.filter(criterionIsActive);
   const validation = activeCriteria.map(criterionError).find(Boolean);
   const delayedFilterKey = JSON.stringify({ ...filter, criteria: activeCriteria, quickView: undefined });
-  const settledFilterKey = useDebouncedValue(delayedFilterKey, 120, !validation);
+  const settledFilterKey = useDebouncedValue(delayedFilterKey, 50, !validation);
   const queryUpdating = settledFilterKey !== delayedFilterKey;
   const queryFilter = useMemo(() => ({
     ...JSON.parse(settledFilterKey) as SavedLeadFilter, quickView: filter.quickView,
   }), [settledFilterKey, filter.quickView]);
   const settledQueryFilterKey = JSON.stringify(queryFilter);
-  const path = leadQueryPath(queryFilter, { cursor: cursors[page], dashboard, pageSize: 100 });
+  const path = leadQueryPath(queryFilter, { cursor: cursors[page], dashboard, pageSize: 50 });
   const initialPath = leadQueryPath(initialFilter ?? emptyFilter(), { dashboard, pageSize: 100 });
-  const { data, loading, error, reload, setError } = useLiveLeadData(
+  const { data, loading, refreshing, error, reload, setError } = useLiveLeadData(
     path, loadLeadListData, getCachedLeadListData, path === initialPath ? initialData : undefined,
   );
   const pageRows = pageSize === "all" ? data?.leads ?? [] : data?.leads.slice(0, pageSize) ?? [];
@@ -296,7 +297,7 @@ export default function LeadsWorkspace({ initialFilter, dashboard = false, initi
     </aside>
     <div className="lead-results">
     <section className="panel leads-panel" aria-label="Lead results" aria-busy={resultsLoading}>
-    <LeadViewBar key={leadQueryPath(queryFilter, { dashboard, count: true })} filter={queryFilter} dashboard={dashboard} title={dashboardView ? filter.name || filter.quickView : filter.quickView}><button ref={columnTriggerRef} className="button button-secondary button-small" aria-expanded={showColumns} aria-controls={showColumns ? "lead-column-options" : undefined} onClick={() => { setColumnSearch(""); setShowColumns(!showColumns); }}><Columns3 size={14} />Columns</button></LeadViewBar>
+    <LeadViewBar key={leadQueryPath(queryFilter, { dashboard, count: true })} filter={queryFilter} dashboard={dashboard} title={dashboardView ? filter.name || filter.quickView : filter.quickView} onRefresh={reload} refreshDisabled={resultsLoading || refreshing || Boolean(validation)}><button ref={columnTriggerRef} className="button button-secondary button-small" aria-expanded={showColumns} aria-controls={showColumns ? "lead-column-options" : undefined} onClick={() => { setColumnSearch(""); setShowColumns(!showColumns); }}><Columns3 size={14} />Columns</button></LeadViewBar>
     {pageSize === "all" && allRowsLoading && <p className="helper-banner" role="status">Loading all matching leads. The full list will appear when loading finishes.</p>}
     {staleResults && <p className="helper-banner" role="status">Previous results shown. {validation ? "Correct the filter to see matching leads." : error ? "Results could not be updated." : "Results will update when ready."}</p>}
     {selected.length > 0 && <section className="lead-bulk-actions"><strong><CheckCircle2 size={16} aria-hidden="true" />{selected.length} selected</strong>

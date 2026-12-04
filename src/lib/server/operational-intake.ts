@@ -26,8 +26,8 @@ export const intakeSchema = z.object({
 export const sourceSchema = z.object({
   name: z.string().trim().min(1).max(100),
   channel: z.enum(["website", "chatbot", "facebook"]),
-  owner_id: z.string().uuid(),
-  stage_id: z.union([z.string().uuid(), z.literal("")]).optional(),
+  owner_id: z.guid(),
+  stage_id: z.union([z.guid(), z.literal("")]).optional(),
   facebook_page_id: z.string().regex(/^\d{1,40}$/).optional(),
   facebook_form_id: z.string().regex(/^\d{1,40}$/).optional(),
   allowed_origins: z.array(z.string().url().max(300).refine((value) => new URL(value).origin === value, "Use origins without paths or trailing slashes.")).max(20).default([]),

@@ -12,7 +12,7 @@ export function databaseError(error: { message: string } | null) {
   if (error) throw new Error(error.message);
 }
 
-export const uuid = z.string().uuid();
+export const uuid = z.guid();
 
 export async function accessibleLead(supabase: SupabaseClient, id: string) {
   const { data, error } = await supabase.from("leads").select("id,name,email,assignee_id,billing_address").eq("id", id).eq("is_archived", false).is("merged_into_id", null).maybeSingle();

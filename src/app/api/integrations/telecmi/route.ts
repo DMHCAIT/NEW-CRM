@@ -10,11 +10,11 @@ import { TELECMI_CALL_MESSAGE } from "@/lib/telecmi";
 
 const mappingSchema = z.discriminatedUnion("action", [
   z.object({
-    action: z.literal("save"), userId: z.string().uuid(),
+    action: z.literal("save"), userId: z.guid(),
     agentId: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_.@-]{0,99}$/, "Enter a TeleCMI agent ID of 1 to 100 letters, digits, underscores, dots, @ or hyphens."),
-    revision: z.string().uuid().nullable(),
+    revision: z.guid().nullable(),
   }).strict(),
-  z.object({ action: z.literal("remove"), userId: z.string().uuid(), revision: z.string().uuid() }).strict(),
+  z.object({ action: z.literal("remove"), userId: z.guid(), revision: z.guid() }).strict(),
 ]);
 
 export async function GET() {

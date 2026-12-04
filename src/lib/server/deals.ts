@@ -34,7 +34,7 @@ function stageEntryFilter(stageId: string) {
 export async function fetchDealSnapshot(supabase: SupabaseClient, stages: Stage[]): Promise<DealSnapshotRecord[] | null> {
   const selected = stages.filter(stage => ["closed won", "already enrolled"].includes(stage.name.toLowerCase()));
   if (!selected.length) return [];
-  const stageIds = selected.map(stage => z.string().uuid().parse(stage.id));
+  const stageIds = selected.map(stage => z.guid().parse(stage.id));
   const aliases = selected.map((_, index) => `conversion_${index}`);
   const conversionSchema = z.array(z.object({ created_at: timestamp })).max(1);
   const rows: DealSnapshotRecord[] = [];
@@ -93,7 +93,7 @@ export async function fetchDealPage(supabase: SupabaseClient, stages: Stage[], p
   latest.setUTCDate(latest.getUTCDate() + 2);
   const formatter = new Intl.DateTimeFormat("en-CA", { timeZone: dates.timezone, year: "numeric", month: "2-digit", day: "2-digit" });
   const scanned = await Promise.all(selected.map(async stage => {
-    const stageId = z.string().uuid().parse(stage.id);
+    const stageId = z.guid().parse(stage.id);
     const matches: z.infer<typeof projectionSchema>[] = [];
     let total = 0;
     let from = 0;

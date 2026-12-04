@@ -5,10 +5,14 @@ const { join } = require("node:path");
 const vm = require("node:vm");
 const ts = require("typescript");
 const source = readFileSync(join(__dirname, "..", "src", "lib", "server", "operational-validation.ts"), "utf8");
+const billing = {};
+vm.runInNewContext(ts.transpileModule(readFileSync(join(__dirname, "..", "src", "lib", "billing.ts"), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021 },
+}).outputText, { exports: billing, require });
 const api = {};
 vm.runInNewContext(ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2021 },
-}).outputText, { exports: api, require, Date, Number });
+}).outputText, { exports: api, require: name => name === "@/lib/billing" ? billing : require(name), Date, Number });
 const invoice = {
   lead_id: "8c5b3271-8bdc-4ccc-9d40-8c741505bb98", description: "Consultation",
   quantity: "2", unit_price: "100.25", tax_amount: "10", discount_percent: "0", due_date: "2026-11-01",
@@ -41,6 +45,15 @@ test("meeting requires a real supported provider and a future time", () => {
   for (const change of [{ provider: "demo" }, { duration_min: 0 }, { duration_min: 600 }, { start_at: "2020-01-01T00:00:00Z" }]) {
     assert.equal(api.meetingInput.safeParse({ ...meeting, ...change }).success, false);
   }
+});
+
+test("oversized meeting attendee arrays are rejected without validating every element", () => {
+  const meeting = { title: "Consultation", duration_min: 30, provider: "internal", start_at: new Date(Date.now() + 3600000).toISOString() };
+  const result = api.meetingInput.safeParse({ ...meeting, attendee_ids: Array(100000).fill("invalid") });
+  assert.equal(result.success, false);
+  assert.equal(result.error.issues.length, 1);
+  assert.equal(result.error.issues[0].code, "too_big");
+  assert.equal(result.error.issues[0].maximum, 200);
 });
 
 test("automation rejects unimplemented triggers and actions", () => {

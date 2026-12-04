@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import dynamic from "next/dynamic";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, BookOpen, CalendarClock, Clock3, Eye, FileText, GitMerge, Mail, Phone, UserRound, X } from "lucide-react";
 import { LeadInlineField } from "@/components/lead-inline-field";
@@ -17,17 +17,19 @@ import { DEFAULT_LEAD_PICKLISTS } from "@/lib/lead-picklists";
 import { SectionLoading } from "@/components/section-loading";
 import { LeadEmailComposer } from "@/components/lead-email-composer";
 import { LeadNoteComposer } from "@/components/lead-note-composer";
+import { LeadNoteText } from "@/components/lead-note-text";
 import { NoteImageAttachments } from "@/components/note-image-attachments";
 import type { NoteImage, NoteImageInput } from "@/lib/note-images";
 import { TELECMI_CALL_MESSAGE } from "@/lib/telecmi";
 import { rememberStageAssignment, registerLeadSaveQueue } from "@/lib/lead-stage-assignment";
+import { leadDetailHref, leadReturnDestination } from "@/lib/lead-return";
 
 const loadInvoiceWorkspace = () => import("@/components/invoice-workspace").then(module => module.InvoiceWorkspace);
 const loadCourseCatalog = () => import("@/components/course-catalog").then(module => module.CourseCatalog);
 const InvoiceWorkspace = dynamic(loadInvoiceWorkspace, { loading: () => <SectionLoading title="Invoices" /> });
 const CourseCatalog = dynamic(loadCourseCatalog, { loading: () => <SectionLoading title="Courses" /> });
 
-type Timeline = { id: string; content?: string; images?: NoteImage[]; description?: string; type?: string; created_at: string; user_id: string | null; meta?: { actor_name?: string; provider?: string; agent_id?: string; provider_request_id?: string | null; changes?: Record<string, { before: unknown; after: unknown; before_label?: string; after_label?: string }> } };
+type Timeline = { id: string; content?: string; images?: NoteImage[]; description?: string; type?: string; created_at: string; user_id: string | null; author_name?: string | null; edited_at?: string | null; edited_by?: string | null; edited_by_name?: string | null; meta?: { actor_name?: string; provider?: string; agent_id?: string; provider_request_id?: string | null; changes?: Record<string, { before: unknown; after: unknown; before_label?: string; after_label?: string }> } };
 type DuplicateOwner = { assignee: string; merge_target_id: string | null };
 type DetailData = {
   lead: Lead & { customFields: Record<string, string> }; stages: StageRow[]; profiles: Profile[]; user: CurrentUser; configuration: LeadConfiguration;
@@ -43,6 +45,7 @@ type DetailData = {
 export default function LeadDetailPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
+  const returnDestination = leadReturnDestination(useSearchParams().get("returnTo"));
   const saves = useRef<Promise<void>>(Promise.resolve());
   const pendingSaves = useRef(0);
   const [saving, setSaving] = useState(false);
@@ -73,10 +76,7 @@ export default function LeadDetailPage() {
   activeLeadId.current = id;
   const [historyLimit, setHistoryLimit] = useState(25);
   const [preparationError, setPreparationError] = useState("");
-  const [preparationAttempt, setPreparationAttempt] = useState(0);
   const [noteImages, setNoteImages] = useState<NoteImageInput[]>([]);
-  const modifiedAt = data?.lead.id === id ? data.lead.modifiedAt : undefined;
-  const userId = data?.user.id;
   const canViewInvoices = data?.user.permissions.includes("invoices.view") ?? false;
   const canEditLead = data?.user.permissions.includes("leads.edit") ?? false;
   useEffect(() => {
@@ -89,23 +89,6 @@ export default function LeadDetailPage() {
     if (scheduleOpen && !dialog.open) dialog.showModal();
     if (!scheduleOpen && dialog.open) dialog.close();
   }, [scheduleOpen]);
-  useEffect(() => {
-    if (!modifiedAt || !userId) return;
-    let active = true;
-    setPreparationError("");
-    const preparations: Promise<unknown>[] = [
-      loadLeadDetailData<DetailData & { sectionErrors?: Record<string, string> }>(`/api/leads/${id}?section=workspace`, { maxAgeMs: 30000, forceFresh: preparationAttempt > 0 }).then(result => {
-        const failures = Object.values(result.sectionErrors ?? {});
-        if (failures.length) throw new Error(failures.join(" "));
-      }),
-    ];
-    void Promise.allSettled(preparations).then(results => {
-      if (!active) return;
-      const failures = results.flatMap(result => result.status === "rejected" ? [result.reason instanceof Error ? result.reason.message : "A related list could not be prepared."] : []);
-      setPreparationError(failures.join(" "));
-    });
-    return () => { active = false; };
-  }, [id, modifiedAt, userId, preparationAttempt]);
   useEffect(() => { setNoteContent(""); setNoteImages([]); setEmailContent(""); setSubject(""); }, [id]);
   useEffect(() => registerLeadSaveQueue({
     leadId: id, wait: () => saves.current, isSaving: () => pendingSaves.current > 0,
@@ -117,7 +100,6 @@ export default function LeadDetailPage() {
   }, [id, data?.user.id, data?.lead.id, data?.assignmentPendingId]);
   async function reload() {
     await reloadData();
-    setPreparationAttempt(value => value + 1);
   }
   const can = (permission: string) => data?.user.permissions.some((p) => p === permission) ?? false;
   async function act(callback: () => Promise<void>) {
@@ -185,8 +167,11 @@ export default function LeadDetailPage() {
       if (activeLeadId.current === id) setPreparationError(failure instanceof Error ? failure.message : "The related list could not be prepared. Open it to retry.");
     });
   }
-  if (!data || data.lead.id !== id) return <section className="panel live-panel"><Link className="button lead-navigation-button" href="/leads"><ArrowLeft size={13} />Back to leads</Link>{loading ? <SectionLoading title="Lead details" /> : <><p role="alert">{error}</p><button className="button button-secondary" onClick={() => void reload().catch(() => {})}>Retry</button></>}</section>;
+  if (!data || data.lead.id !== id) return <section className="panel live-panel"><Link className="button lead-navigation-button" href={returnDestination?.href ?? "/leads"}><ArrowLeft size={13} />{returnDestination?.label ?? "Back to leads"}</Link>{loading ? <SectionLoading title="Lead details" /> : <><p role="alert">{error}</p><button className="button button-secondary" onClick={() => void reload().catch(() => {})}>Retry</button></>}</section>;
   const lead = data.lead;
+  const leadProfiles = data.profiles ?? [];
+  const leadStages = data.stages ?? [];
+  const leadConfiguration = data.configuration ?? { fields: [], picklists: DEFAULT_LEAD_PICKLISTS };
   const callNumber = leadCallNumber(lead.phone, lead.countryCode);
   const scheduledCalls = (data.scheduledCalls ?? []).filter(call => call.status === "scheduled").sort((a, b) => new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime());
   const upcomingCalls = scheduledCalls.filter(call => new Date(call.scheduled_at).getTime() >= callNow);
@@ -228,14 +213,26 @@ export default function LeadDetailPage() {
         await save({ [key]: key === "closureFee" ? Number(next) : key === "followUpAt" ? next ? new Date(next).toISOString() : null : ["stageId", "assigneeId"].includes(key) ? next || null : next });
       }} />;
   const picklist = (key: "countryCode" | "country" | "course" | "qualification" | "speciality" | "category" | "source", label: string) =>
-    field(key, label, lead[key] ?? "", [...new Set(["", ...(data.configuration.picklists[key] ?? DEFAULT_LEAD_PICKLISTS[key]), lead[key] ?? ""])].map(value => ({ value, label: value || "Not provided" })));
+    field(key, label, lead[key] ?? "", [...new Set(["", ...(leadConfiguration.picklists?.[key] ?? DEFAULT_LEAD_PICKLISTS[key]), lead[key] ?? ""])].map(value => ({ value, label: value || "Not provided" })));
   const history = (rows: Timeline[], empty: string) => <div className="timeline-list">
     {!rows.length && <p className="empty-notes">{empty}</p>}
     {rows.slice(0, historyLimit).map((row, index) => <div className="lead-timeline-entry" key={row.id}>
       {(index === 0 || new Date(row.created_at).toDateString() !== new Date(rows[index - 1].created_at).toDateString()) && <div className="lead-timeline-day">{new Intl.DateTimeFormat("en-IN", { dateStyle: "full" }).format(new Date(row.created_at))}</div>}
       <article className={`timeline-item lead-event-${row.type ?? (row.content !== undefined ? "note" : "activity")}`}><span className="timeline-dot" /><div className="lead-event-card">
-      <div className="lead-event-heading"><div className="lead-event-summary"><strong className="timeline-title">{row.meta?.actor_name || data.profiles.find(profile => profile.id === row.user_id)?.fullName || (row.user_id ? "User name unavailable (legacy record)" : "System")}</strong><span className="lead-event-category">{row.content !== undefined ? "Note" : row.type === "call" ? "Call activity" : "Record activity"}</span></div><time dateTime={row.created_at}>{formatDateTime(row.created_at)}</time></div>
-      <p>{row.content !== undefined ? "Added a note" : row.description}</p>{row.content && <p>{row.content}</p>}
+      <div className="lead-event-heading"><div className="lead-event-summary"><strong className="timeline-title">{row.author_name || row.meta?.actor_name || leadProfiles.find(profile => profile.id === row.user_id)?.fullName || (row.user_id ? row.content !== undefined ? "Note author unavailable" : "User name unavailable (legacy record)" : "System")}</strong><span className="lead-event-category">{row.content !== undefined ? "Note" : row.type === "call" ? "Call activity" : "Record activity"}</span></div><time dateTime={row.created_at}>{formatDateTime(row.created_at)}</time></div>
+      <p>{row.content !== undefined ? "Added a note" : row.description}</p>{row.content !== undefined && <LeadNoteText key={`${id}-${row.id}-${canEditLead && tab === "note" && row.id === data.notes[0]?.id}`} content={row.content} hasImages={Boolean(row.images?.length)} canEdit={canEditLead && tab === "note" && row.id === data.notes[0]?.id} disabled={busy} onSave={async (content, originalContent) => {
+        setError(""); setNotice("");
+        await apiRequest(`/api/leads/${id}/actions`, { body: { action: "edit_note", noteId: row.id, content, originalContent } });
+        if (activeLeadId.current !== id) return;
+        acceptLatestData.current(previous => previous?.lead.id === id ? {
+          ...previous, notes: previous.notes.map(note => note.id === row.id ? { ...note, content } : note),
+        } : previous);
+        setNotice("Note updated.");
+        void reload().catch(failure => {
+          if (activeLeadId.current === id) setError(`Note saved, but the timeline could not refresh: ${failure instanceof Error ? failure.message : "Reload this lead to see it."}`);
+        });
+      }} />}
+      {row.content !== undefined && row.edited_at && <p className="field-help">Last edited by {row.edited_by_name || leadProfiles.find(profile => profile.id === row.edited_by)?.fullName || "User name unavailable"} · <time dateTime={row.edited_at}>{formatDateTime(row.edited_at)}</time></p>}
       {row.type === "call" && row.meta?.provider === "telecmi" && <p className="field-help">TeleCMI agent: {row.meta.agent_id}{row.meta.provider_request_id && <> | Request: {row.meta.provider_request_id}</>}</p>}
       {row.images && row.images.length > 0 && <NoteImageAttachments key={`${id}-${row.id}`} leadId={id} images={row.images} />}
       {row.meta?.changes && <ul className="lead-change-list">{Object.entries(row.meta.changes).filter(([, change]) => JSON.stringify(change.before) !== JSON.stringify(change.after)).flatMap(([key, change]) => {
@@ -255,13 +252,13 @@ export default function LeadDetailPage() {
   };
   function changeValue(key: string, value: unknown): string {
     if (value === null || value === undefined || value === "") return "Not set";
-    if (key === "stage_id" && typeof value === "string") return data!.stages.find(stage => stage.id === value)?.name ?? "Former stage";
-    if (key === "assignee_id" && typeof value === "string") return data!.profiles.find(profile => profile.id === value)?.fullName ?? "Former owner";
+    if (key === "stage_id" && typeof value === "string") return leadStages.find(stage => stage.id === value)?.name ?? "Former stage";
+    if (key === "assignee_id" && typeof value === "string") return leadProfiles.find(profile => profile.id === value)?.fullName ?? "Former owner";
     if (["next_followup_at", "scheduled_at"].includes(key) && typeof value === "string") return formatDateTime(value);
     return typeof value === "object" ? JSON.stringify(value) : String(value);
   }
   return <>
-    <div className="detail-back lead-detail-navigation"><Link className="button lead-navigation-button" href={data.user.profile.role === "accounts" ? "/deals" : "/leads"}><ArrowLeft size={13} />{data.user.profile.role === "accounts" ? "Back to deals" : "Back to leads"}</Link>{can("leads.view") && <NextLeadButton key={id} lead={lead} disabled={busy || saving || scheduling || loading || lead.id !== id} isSaving={() => pendingSaves.current > 0} />}</div>
+    <div className="detail-back lead-detail-navigation"><Link className="button lead-navigation-button" href={returnDestination?.href ?? (data.user.profile.role === "accounts" ? "/deals" : "/leads")}><ArrowLeft size={13} />{returnDestination?.label ?? (data.user.profile.role === "accounts" ? "Back to deals" : "Back to leads")}</Link>{can("leads.view") && <NextLeadButton key={id} lead={lead} returnTo={returnDestination?.href} disabled={busy || saving || scheduling || loading || lead.id !== id} isSaving={() => pendingSaves.current > 0} />}</div>
     {data.assignmentPendingId && <p className="helper-banner" role="status">Stage saved. Assignment will run when you leave this lead.</p>}
     <section className="panel lead-header-panel lead-record-header"><div className="lead-header-main"><span className="lead-large-avatar">{initials(lead.name)}</span><div className="lead-main-copy"><div className="lead-record-eyebrow">LEAD DETAILS</div><h1>{lead.name}</h1><span>{lead.course || "No course"} · {lead.assignee || "Unassigned"}</span></div><StageBadge stage={lead.stage || "No stage"} /><div className="heading-actions lead-header-actions">
       {duplicates.length > 0 && <>
@@ -276,7 +273,7 @@ export default function LeadDetailPage() {
     </div><span className="lead-call-caption" id="telecmi-call-status">TeleCMI rings your mapped agent first. Answer to connect the lead.{scheduleLocked && ` ${scheduleLockMessage}`}</span></div><div className="lead-contact-row"><span><Phone size={13} /><strong>Phone</strong> {callNumber || lead.phone}</span><span><Mail size={13} /><strong>Email</strong> {lead.email || "Not provided"}</span><span><strong>Source</strong> {lead.source}</span></div></section>
     {refreshing && <p className="loading-state" role="status">Checking the latest lead details. Previously loaded information remains visible.</p>}
     {error && <p className="helper-banner" role="alert">{error} <button type="button" className="text-link" onClick={() => void reload().catch(() => {})}>Retry</button></p>}{notice && <div className="helper-banner lead-record-notice"><span role="status">{notice}</span><button type="button" aria-label="Dismiss notification" onClick={() => setNotice("")}><X size={15} /></button></div>}
-    {scheduledCalls.length > 0 && <section className="panel lead-call-summary" aria-label="Call summary"><span className="lead-call-card-icon"><CalendarClock size={18} /></span><div className="lead-next-call"><span>Next scheduled call</span>{nextCall ? <><time dateTime={nextCall.scheduled_at}>{formatDateTime(nextCall.scheduled_at)}</time><span>{data.profiles.find(profile => profile.id === nextCall.user_id)?.fullName ?? "CRM user"}</span></> : <strong>No upcoming calls</strong>}</div><div className="lead-call-summary-counts"><span>{upcomingCalls.length} upcoming</span>{pastDueCalls.length > 0 && <span className="is-overdue">{pastDueCalls.length} past due</span>}</div><button type="button" className="button button-secondary" onClick={() => selectTab("calls")}>View all calls ({scheduledCalls.length})</button></section>}
+    {scheduledCalls.length > 0 && <section className="panel lead-call-summary" aria-label="Call summary"><span className="lead-call-card-icon"><CalendarClock size={18} /></span><div className="lead-next-call"><span>Next scheduled call</span>{nextCall ? <><time dateTime={nextCall.scheduled_at}>{formatDateTime(nextCall.scheduled_at)}</time><span>{leadProfiles.find(profile => profile.id === nextCall.user_id)?.fullName ?? "CRM user"}</span></> : <strong>No upcoming calls</strong>}</div><div className="lead-call-summary-counts"><span>{upcomingCalls.length} upcoming</span>{pastDueCalls.length > 0 && <span className="is-overdue">{pastDueCalls.length} past due</span>}</div><button type="button" className="button button-secondary" onClick={() => selectTab("calls")}>View all calls ({scheduledCalls.length})</button></section>}
     {viewDuplicates && duplicates.length > 0 && <section id="lead-duplicate-owners" className="panel live-panel lead-duplicates-panel" aria-label="Duplicate assignees"><div className="detail-section-heading"><div><h2>Duplicate leads</h2><p>A phone number or email matches. Only the existing assignee names are shown.</p></div><button className="button button-secondary" aria-label="Close duplicates" onClick={() => { setViewDuplicates(false); setMergeOpen(false); }}><X size={16} /></button></div>
       <div className="live-toolbar"><input type="search" aria-label="Search duplicate assignees" placeholder="Search assignee" value={mergeSearch} onChange={event => setMergeSearch(event.target.value)} /></div>
       <ul className="lead-duplicate-list">{duplicates.filter(item => item.assignee.toLowerCase().includes(mergeSearch.toLowerCase())).map((item, index) => <li key={item.merge_target_id ?? `${item.assignee}-${index}`}><span><UserRound size={15} />{item.assignee}</span>{mergeOpen && canMergeDuplicates && item.merge_target_id && <button className="button button-secondary" aria-pressed={mergeTargetId === item.merge_target_id} disabled={busy || saving || scheduling} onClick={() => setMergeTargetId(item.merge_target_id ?? "")}>{mergeTargetId === item.merge_target_id ? "Selected destination" : "Select for merge"}</button>}</li>)}</ul>
@@ -286,12 +283,12 @@ export default function LeadDetailPage() {
           const destination = mergeTargets.find(item => item.merge_target_id === mergeTargetId);
           if (destination && confirm(`Merge "${lead.name}" into the duplicate assigned to "${destination.assignee}"? The source will be archived and all related records moved. Destination field values are kept.`)) void act(async () => {
             const result = await apiRequest<{ id: string }>(`/api/leads/${id}/merge`, { body: { targetId: mergeTargetId } });
-            router.push(`/leads/${result.id}`);
+            router.push(returnDestination ? leadDetailHref(result.id, returnDestination.href) : `/leads/${result.id}`);
           });
         }}>{busy ? "Merging…" : "Confirm merge"}</button>
       </>}
     </section>}
-    {preparationError && <div className="helper-banner" role="alert">Some related lists could not be prepared: {preparationError} <button type="button" className="text-link" onClick={() => setPreparationAttempt(value => value + 1)}>Retry preparation</button></div>}
+    {preparationError && <div className="helper-banner" role="alert">Some related lists could not be prepared: {preparationError}</div>}
     <div className="lead-detail-layout lead-refined-workspace lead-crm-workspace"><nav className="panel detail-sidebar" aria-label="Lead sections"><div className="detail-sidebar-title">RELATED LISTS</div>{tabs.map(item => <button key={item.id} id={`lead-section-${item.id}`} aria-controls={`lead-panel-${item.id}`} className={`detail-nav-item${tab === item.id ? " selected" : ""}`} aria-current={tab === item.id ? "page" : undefined} onMouseEnter={() => prepareTab(item.id)} onFocus={() => prepareTab(item.id)} onClick={() => { prepareTab(item.id); selectTab(item.id); }}><item.icon size={15} />{item.label}{item.count !== null && <span>{item.count}</span>}</button>)}<p className="detail-sidebar-hint">Lead details and history reflect your authorized access.</p></nav>
     <section className="panel detail-content">
     <div id={`lead-panel-${tab}`} role="region" aria-labelledby={`lead-section-${tab}`} className="detail-tab-content">
@@ -318,14 +315,14 @@ export default function LeadDetailPage() {
         </div></section>
         <section className="lead-field-section" aria-label="Admissions and ownership"><h3><BookOpen size={15} aria-hidden="true" />Admissions &amp; ownership<span>Course, speciality &amp; follow-up</span></h3><div className="lead-inline-grid">
           {picklist("course", "Course")}{picklist("qualification", "Qualification")}{picklist("category", "Category")}{picklist("speciality", "Speciality")}{picklist("source", "Source")}
-          {field("stageId", "Stage", lead.stageId ?? "", data.stages.map(stage => ({ value: stage.id, label: stage.name })))}
-          {field("assigneeId", "Lead owner", lead.assigneeId ?? "", [{ value: "", label: "Unassigned" }, ...data.profiles.map(profile => ({ value: profile.id, label: profile.fullName }))])}
+          {field("stageId", "Stage", lead.stageId ?? "", leadStages.map(stage => ({ value: stage.id, label: stage.name })))}
+          {field("assigneeId", "Lead owner", lead.assigneeId ?? "", [{ value: "", label: "Unassigned" }, ...leadProfiles.map(profile => ({ value: profile.id, label: profile.fullName }))])}
           {field("closureFee", "Expected closure fee", String(lead.closureFee), undefined, "number")}
           {field("expectedClosureDate", "Expected closure date", lead.expectedClosureDate ?? "", undefined, "date")}
           {field("followUpAt", "Next follow-up", lead.followUpAt ? localDate(lead.followUpAt) : "", undefined, "datetime-local")}
         </div></section>
-        {data.configuration.fields.some(item => item.active) && <section className="lead-field-section" aria-label="Additional information"><h3>Additional information</h3><div className="lead-inline-grid">
-          {data.configuration.fields.filter(item => item.active).map(item => <LeadInlineField key={item.name} label={item.name} value={lead.customFields[item.name] ?? ""} readOnly={!can("leads.edit")} maxLength={2000}
+        {leadConfiguration.fields?.some(item => item.active) && <section className="lead-field-section" aria-label="Additional information"><h3>Additional information</h3><div className="lead-inline-grid">
+          {leadConfiguration.fields.filter(item => item.active).map(item => <LeadInlineField key={item.name} label={item.name} value={lead.customFields[item.name] ?? ""} readOnly={!can("leads.edit")} maxLength={2000}
             options={item.type === "dropdown" ? [...new Set(["", ...item.options, lead.customFields[item.name] ?? ""])].map(value => ({ value, label: value || "Not provided" })) : undefined}
             onSave={value => save({ customFields: { [item.name]: value } })} />)}
         </div></section>}
@@ -336,7 +333,7 @@ export default function LeadDetailPage() {
     {tab === "calls" && overviewTab === "overview" && <section className="detail-overview lead-calls-workspace" aria-label="Scheduled calls"><div className="detail-section-heading">{sectionIntro("Scheduled calls", scheduleLocked ? scheduleLockMessage : "All call appointments in one place. Upcoming calls are shown earliest first.", Phone)}{can("leads.edit") && <button className="button button-primary" disabled={busy || saving || scheduling || scheduleLocked} onClick={openSchedule}><CalendarClock size={15} />Schedule a call</button>}</div>
       <div className="lead-call-metrics" aria-label="Call status summary">{[["Upcoming", upcomingCalls.length], ["Past due", pastDueCalls.length], ["Completed", (data.scheduledCalls ?? []).filter(call => call.status === "completed").length]].map(([label, count]) => <div key={label}><span>{label}</span><strong>{count}</strong></div>)}</div>
       {!scheduledCalls.length ? <div className="lead-calls-empty"><CalendarClock size={30} /><h3>No calls scheduled yet</h3><p>Schedule your next conversation with this lead. Appointments will appear here.</p></div> :
-        <div className="lead-calls-scroll" role="region" aria-label="Call appointments" tabIndex={0}>{[{ title: "Upcoming", calls: upcomingCalls, overdue: false }, { title: "Past due", calls: pastDueCalls, overdue: true }].map(group => <section key={group.title} className="lead-call-group" aria-label={`${group.title} calls`}><h3>{group.title}<span>{group.calls.length}</span></h3>{!group.calls.length ? <p className="lead-call-group-empty">{group.overdue ? "No past-due calls." : "No upcoming calls."}</p> : <ol>{group.calls.map(call => <li className="lead-call-row" key={call.id}><span className="lead-call-card-icon"><Phone size={16} /></span><div className="lead-call-row-copy"><time dateTime={call.scheduled_at}>{formatDateTime(call.scheduled_at)}</time><span>{data.profiles.find(profile => profile.id === call.user_id)?.fullName ?? "CRM user"}</span></div><span className={`lead-call-chip${group.overdue ? " is-overdue" : ""}`}><Clock3 size={12} />{group.overdue ? "Past due" : "Scheduled"}</span>{can("leads.edit") && <div className="lead-call-row-actions"><button className="button button-secondary" disabled={busy || saving || scheduling} onClick={() => { setRescheduleId(call.id); setCallDate(localDate(call.scheduled_at)); setCallError(""); setScheduleOpen(true); }}>Reschedule</button><button className="button button-secondary" disabled={busy || saving || scheduling} onClick={() => updateCall(call.id, "completed")}>Complete</button><button className="button button-secondary" disabled={busy || saving || scheduling} onClick={() => updateCall(call.id, "cancelled")}>Cancel call</button></div>}</li>)}</ol>}</section>)}</div>}
+        <div className="lead-calls-scroll" role="region" aria-label="Call appointments" tabIndex={0}>{[{ title: "Upcoming", calls: upcomingCalls, overdue: false }, { title: "Past due", calls: pastDueCalls, overdue: true }].map(group => <section key={group.title} className="lead-call-group" aria-label={`${group.title} calls`}><h3>{group.title}<span>{group.calls.length}</span></h3>{!group.calls.length ? <p className="lead-call-group-empty">{group.overdue ? "No past-due calls." : "No upcoming calls."}</p> : <ol>{group.calls.map(call => <li className="lead-call-row" key={call.id}><span className="lead-call-card-icon"><Phone size={16} /></span><div className="lead-call-row-copy"><time dateTime={call.scheduled_at}>{formatDateTime(call.scheduled_at)}</time><span>{leadProfiles.find(profile => profile.id === call.user_id)?.fullName ?? "CRM user"}</span></div><span className={`lead-call-chip${group.overdue ? " is-overdue" : ""}`}><Clock3 size={12} />{group.overdue ? "Past due" : "Scheduled"}</span>{can("leads.edit") && <div className="lead-call-row-actions"><button className="button button-secondary" disabled={busy || saving || scheduling} onClick={() => { setRescheduleId(call.id); setCallDate(localDate(call.scheduled_at)); setCallError(""); setScheduleOpen(true); }}>Reschedule</button><button className="button button-secondary" disabled={busy || saving || scheduling} onClick={() => updateCall(call.id, "completed")}>Complete</button><button className="button button-secondary" disabled={busy || saving || scheduling} onClick={() => updateCall(call.id, "cancelled")}>Cancel call</button></div>}</li>)}</ol>}</section>)}</div>}
       <p className="lead-calls-footnote">Appointments use your local time zone. The lead owner is notified when the call is due. Scheduling does not place a call.</p>
     </section>}
     {tab === "calls" && overviewTab === "timeline" && <section aria-label="Calls timeline" className="lead-section-history"><div className="detail-history-heading">{sectionIntro("Calls timeline", "Scheduling, rescheduling and outcomes, newest first", Phone)}</div>{history(data.activities.filter(row => row.type === "call"), "No recorded call changes yet. Older appointments may not have a change log.")}</section>}
@@ -374,7 +371,7 @@ export default function LeadDetailPage() {
         <article className="timeline-item lead-event-email"><span className="timeline-dot" /><div className="lead-email-record lead-event-card">
           <div className="lead-event-heading"><span className="lead-event-category">{email.direction === "inbound" ? "Incoming email" : "Outgoing email"}</span><time dateTime={email.created_at}>{formatDateTime(email.created_at)}</time></div>
           <div className="lead-email-record-heading"><strong>{email.subject || "(No subject)"}</strong><span className={`lead-email-status status-${email.status}`}>{email.direction === "inbound" ? "Received" : email.status === "sent" ? "Accepted by provider" : email.status}</span></div>
-          <p><strong>{email.direction === "inbound" ? `Received from ${email.from_email || "unknown sender"}` : `${data.profiles.find(profile => profile.id === email.user_id)?.fullName || email.from_email || "Sender unavailable (legacy record)"} — Email ${email.status === "sent" ? "sent" : email.status}`}</strong></p>
+          <p><strong>{email.direction === "inbound" ? `Received from ${email.from_email || "unknown sender"}` : `${leadProfiles.find(profile => profile.id === email.user_id)?.fullName || email.from_email || "Sender unavailable (legacy record)"} — Email ${email.status === "sent" ? "sent" : email.status}`}</strong></p>
           <p>From: {email.from_email || "Sender not recorded (legacy email)"}<br />To: {email.to_email}</p><details><summary>View message</summary><p>{email.body}</p></details>
         </div></article>
       </div>)}

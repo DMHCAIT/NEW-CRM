@@ -107,6 +107,57 @@ test("prepared navigation reads expire after five seconds and manual refresh byp
   assert.equal((await api.apiRequest("/api/invoices", { usePrefetched: true })).version, 5);
 });
 
+test("the Pipeline dashboard consumes the sidebar cache and refresh still requests current totals", async () => {
+  const React = require("react");
+  const data = { role: "counselor", options: [], breakdown: [], leads: [], hasMore: false,
+    summary: { total: 0, fee: 0, hotCount: 0, hotFee: 0, prospectCount: 0, prospectFee: 0, invalidFeeCount: 0 } };
+  let requests = 0, stateIndex = 0, effectIndex = 0;
+  const states = [], effects = [];
+  const api = client(async () => { requests++; return ok(data); });
+  const helpers = loadModule("src\\lib\\pipeline-analytics.ts", { "@/lib/lead-filters": loadModule("src\\lib\\lead-filters.ts", {}) });
+  await api.apiRequest(helpers.pipelineAnalyticsPath("", ""), { maxAgeMs: 30000 });
+  const { PipelineAnalyticsDashboard } = loadModule("src\\components\\pipeline-analytics.tsx", {
+    react: { ...React,
+      useState(initial) { const key = stateIndex++; if (!(key in states)) states[key] = typeof initial === "function" ? initial() : initial; return [states[key], value => { states[key] = typeof value === "function" ? value(states[key]) : value; }]; },
+      useEffect(callback, deps) { const key = effectIndex++, previous = effects[key]; if (!previous || deps.some((value, i) => value !== previous.deps[i])) { previous?.cleanup?.(); effects[key] = { callback, deps }; } },
+    },
+    "next/link": { default: () => null }, "@/lib/crm-data": api, "@/lib/pipeline-analytics": helpers,
+    "@/components/lead-filter-state": { usePipelineReturnState: () => null },
+    "@/lib/lead-return": {},
+  });
+  function render() {
+    stateIndex = effectIndex = 0;
+    const tree = PipelineAnalyticsDashboard();
+    for (const effect of effects) if (effect.callback) { effect.cleanup = effect.callback(); effect.callback = null; }
+    return tree;
+  }
+  render();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests, 1, "mounting the dashboard must not fetch the prefetched analytics again");
+  const findRefresh = node => {
+    if (Array.isArray(node)) return node.map(findRefresh).find(Boolean);
+    if (!node?.props) return;
+    if (node.props.className === "button button-secondary pipeline-analytics-refresh") return node;
+    return findRefresh(node.props.children);
+  };
+  findRefresh(render()).props.onClick();
+  render();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests, 2, "manual refresh must bypass the navigation cache");
+});
+
+test("completed navigation handoffs are shared during effect replay without caching later financial visits", async () => {
+  let requests = 0;
+  const api = client(async () => ok({ version: ++requests }));
+  await api.prefetchApiRead("/api/invoices");
+  const firstMount = api.apiRequest("/api/invoices", { usePrefetched: true });
+  const replay = api.apiRequest("/api/invoices", { usePrefetched: true });
+  assert.equal(requests, 1, "effect replay must not start a duplicate payment check");
+  assert.deepEqual(await firstMount, await replay);
+  assert.equal(api.getCachedApiRead("/api/invoices"), undefined);
+  assert.equal((await api.apiRequest("/api/invoices", { usePrefetched: true })).version, 2, "a later visit still checks current payments");
+});
+
 test("completed preparations render synchronously without becoming a reusable financial cache", async () => {
   let time = 1000, requests = 0;
   const api = client(async () => ok({ version: ++requests }), { now: () => time });
@@ -208,7 +259,7 @@ test("filtered first visits share metadata with subsequent scope changes and cle
   assert.equal(reads.at(-1), mine, "writes must invalidate reused metadata");
 });
 
-test("sidebar preparation and the lead workspace share the same in-flight and cached 100-lead request", async () => {
+test("sidebar preparation and the lead workspace share the same in-flight and cached 50-lead request", async () => {
   let release, reads = 0;
   const result = { leads: [{ id: "lead" }], stages: [], profiles: [], configuration: {}, user: { id: "actor" } };
   const api = client(async () => { reads++; return new Promise(resolve => { release = () => resolve(ok(result)); }); });
@@ -218,7 +269,7 @@ test("sidebar preparation and the lead workspace share the same in-flight and ca
   }, { window: {}, Intl });
   const preparation = loadModule("src\\lib\\section-preparation.ts", { "@/lib/navigation": { navigationItems: [] } }, { Intl });
   const preparedPath = preparation.sectionReadPaths("/leads", { permissions: [] })[0];
-  const workspacePath = helpers.leadQueryPath(helpers.emptyFilter(), { pageSize: 100 });
+  const workspacePath = helpers.leadQueryPath(helpers.emptyFilter(), { pageSize: 50 });
   assert.equal(preparedPath, workspacePath);
   const prefetched = api.apiRequest(preparedPath, { maxAgeMs: 30000 });
   const opened = helpers.loadLeadListData(workspacePath, { maxAgeMs: 30000 });
@@ -228,6 +279,61 @@ test("sidebar preparation and the lead workspace share the same in-flight and ca
   assert.equal(helpers.getCachedLeadListData(workspacePath).leads[0].id, "lead");
   await helpers.loadLeadListData(workspacePath, { maxAgeMs: 30000 });
   assert.equal(reads, 1, "a completed preparation is reused immediately");
+});
+
+test("a prepared full lead list is reused even when other lead metadata is already cached", async () => {
+  const reads = [];
+  let release;
+  const api = client(async path => {
+    reads.push(path);
+    if (reads.length === 1) return ok({ leads: [], stages: ["stage"], profiles: [], configuration: {}, user: { id: "actor" } });
+    return new Promise(resolve => { release = () => resolve(ok({ leads: [{ id: "prepared" }], stages: ["stage"], profiles: [], configuration: {}, user: { id: "actor" } })); });
+  });
+  const helpers = loadModule("src\\lib\\live-leads-client.tsx", {
+    react: {}, "@/lib/crm-data": api, "lucide-react": {},
+    "@/components/searchable-dropdown": {}, "@/lib/lead-filters": {}, "@/lib/lead-picklists": {},
+  }, { window: {}, Intl });
+  await helpers.loadLeadListData(helpers.leadQueryPath({ ...helpers.emptyFilter(), query: "filtered" }), { maxAgeMs: 30000 });
+  const path = helpers.leadQueryPath(helpers.emptyFilter());
+  const preparation = api.apiRequest(path, { maxAgeMs: 30000 });
+  const opening = helpers.loadLeadListData(path, { maxAgeMs: 30000 });
+  assert.equal(reads.length, 2, "do not issue a competing metadata=0 read");
+  release();
+  await Promise.all([preparation, opening]);
+  assert.equal((await helpers.loadLeadListData(path, { maxAgeMs: 30000 })).leads[0].id, "prepared");
+  assert.equal(reads.length, 2, "do not re-fetch prepared records after navigation");
+});
+
+test("default list preparation does not replace the retained filter on navigation", async () => {
+  const React = require("react");
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const api = client(async () => ok({ leads: [{ id: "unfiltered" }], stages: [], profiles: [], configuration: {}, user: { id: "actor" } }));
+  const helpers = loadModule("src\\lib\\live-leads-client.tsx", {
+    react: React, "@/lib/crm-data": api, "lucide-react": {},
+    "@/components/searchable-dropdown": {}, "@/lib/lead-filters": {}, "@/lib/lead-picklists": {},
+  }, { window: {}, Intl });
+  const preparedPath = helpers.leadQueryPath(helpers.emptyFilter());
+  await api.apiRequest(preparedPath, { maxAgeMs: 30000 });
+  const retained = { ...helpers.emptyFilter(), query: "dentist" };
+  let openedPath;
+  const { default: LeadsWorkspace } = loadModule("src\\components\\leads-workspace.tsx", {
+    react: React, "next/link": { default: () => null }, "lucide-react": {},
+    "@/components/searchable-dropdown": {}, "@/components/lead-helpers": {},
+    "@/components/lead-filter-state": { useLeadFilterState: () => ({ get: () => retained }), useLeadNavigation: () => null },
+    "@/lib/crm-data": api, "@/lib/lead-filters": { criterionIsActive: () => false, criterionError: () => undefined },
+    "@/lib/reports": { leadColumns: () => [] },
+    "@/lib/live-leads-client": {
+      ...helpers, useDebouncedValue: value => value,
+      useLiveLeadData: path => {
+        openedPath = path;
+        return { data: helpers.getCachedLeadListData(path), loading: true };
+      },
+    },
+  }, { Intl });
+  renderToStaticMarkup(React.createElement(LeadsWorkspace));
+  assert.notEqual(openedPath, preparedPath);
+  assert.equal(JSON.parse(new URL(openedPath, "http://crm.test").searchParams.get("filter")).query, "dentist");
+  assert.equal(helpers.getCachedLeadListData(openedPath), undefined, "unfiltered rows must not become filtered results");
 });
 
 test("live searches settle after 120 ms and cancel obsolete typing timers without Enter", () => {
@@ -323,6 +429,13 @@ test("lead links prepare route and data once on hover/focus/touch and click star
   assert.equal(reads.length, 1, "no speculative reads for non-detail or external links");
   root.props.onClickCapture({ ...event, button: 0, preventDefault() {} });
   assert.deepEqual(order.slice(-2), [`data:/api${path}?section=overview`, `route:${path}`]);
+  const returnPath = `${path}?returnTo=%2Fpipeline%3Frestore%3D1`;
+  const returnEvent = { target: new Anchor(`https://crm.test${returnPath}`) };
+  root.props.onMouseOverCapture(returnEvent);
+  assert.equal(routes.at(-1), returnPath, "prefetch the exact return-aware route");
+  assert.equal(reads.at(-1), `/api${path}?section=overview`);
+  root.props.onClickCapture({ ...returnEvent, button: 0, preventDefault() {} });
+  assert.deepEqual(order.slice(-2), [`data:/api${path}?section=overview`, `route:${returnPath}`]);
 });
 
 test("an open lead prepares one shared workspace for all tabs, but refresh and mutations stay fresh", async () => {
@@ -566,7 +679,7 @@ test("an invoice revisit shows its snapshot immediately while a new payment chec
 test("lead record links do not launch automatic viewport route requests", () => {
   for (const relative of ["src\\components\\leads-workspace.tsx", "src\\app\\pipeline\\page.tsx", "src\\components\\global-lead-search.tsx", "src\\lib\\live-leads-client.tsx"]) {
     const source = readFileSync(join(__dirname, "..", relative), "utf8");
-    const links = source.match(/<Link\b[^>]*href=\{`\/leads\/[^>]*>/g) ?? [];
+    const links = source.match(/<Link\b[^>]*href=\{(?:`\/leads\/|leadDetailHref\()[^>]*>/g) ?? [];
     assert.ok(links.length, relative);
     for (const link of links) assert.match(link, /prefetch=\{false\}/, relative);
   }
@@ -852,7 +965,7 @@ function middlewareHarness({ authenticated = true, verified = true, allowed = tr
             events.push({ name, args });
             if (rpc) return rpc(name, args);
             assert.equal(name, "crm_request_context");
-            assert.equal(args.touch_session, true);
+            assert.equal(args.touch_session, false);
             return { data: verified ? requestActor("user", allowed ? permissions.DEFAULT_ROLE_PERMISSIONS.admin : []) : null,
               error: sessionError ?? permissionError };
           },
@@ -1028,6 +1141,8 @@ function loadModule(relative, dependencies, globals = {}) {
       }
       : name === "@/lib/server/lead-list" ? loadModule("src\\lib\\server\\lead-list.ts", dependencies, globals)
       : name === "@/lib/section-preparation" ? loadModule("src\\lib\\section-preparation.ts", { "@/lib/navigation": dependencies["@/lib/navigation"] ?? { navigationItems: [] } }, globals)
+      : name === "@/lib/pipeline-analytics" ? loadModule("src\\lib\\pipeline-analytics.ts", { "@/lib/lead-filters": loadModule("src\\lib\\lead-filters.ts", {}, globals) }, globals)
+      : name === "@/lib/lead-return" ? loadModule("src\\lib\\lead-return.ts", {}, globals)
       : require(name),
   });
   return exports;
@@ -1265,10 +1380,18 @@ test("sidebar intent explicitly prepares full routes once and keeps payment read
   const React = require("react");
   const routes = [];
   const requests = [];
+  const timers = new Map();
+  let timerId = 0;
+  const runIntent = () => {
+    const callbacks = [...timers.values()];
+    timers.clear();
+    callbacks.forEach(callback => callback());
+  };
   const api = client(async path => { requests.push(path); return ok({ leads: [] }); });
   const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const leadsPath = `/api/leads?${new URLSearchParams({ timezone, pageSize: "100" })}`;
-  const pipelinePath = `/api/leads?${new URLSearchParams({ timezone, view: "pipeline" })}`;
+  const leadsPath = `/api/leads?${new URLSearchParams({ timezone })}`;
+  const pipelineHelpers = loadModule("src\\lib\\pipeline-analytics.ts", { "@/lib/lead-filters": loadModule("src\\lib\\lead-filters.ts", {}) });
+  const pipelinePath = pipelineHelpers.pipelineAnalyticsPath("", "");
   const items = [
     { href: "/", permission: "dashboard.view" },
     { href: "/leads", permission: "leads.view" },
@@ -1293,7 +1416,10 @@ test("sidebar intent explicitly prepares full routes once and keeps payment read
     "@/components/section-loading": loadModule("src\\components\\section-loading.tsx", {}),
     "@/components/global-lead-search": { GlobalLeadSearch: () => null },
     "@/lib/live-leads-client": { loadLeadDetailData: () => assert.fail("No detail intent expected") },
-  });
+  }, { window: {
+    setTimeout: (callback, delay) => { assert.equal(delay, 150); timers.set(++timerId, callback); return timerId; },
+    clearTimeout: id => timers.delete(id),
+  } });
   const props = { children: null, user: {
     id: "actor", profile: { role: "counselor", fullName: "Counselor" },
     permissions: ["dashboard.view", "leads.view", "pipeline.view", "invoices.view", "meetings.view"],
@@ -1311,18 +1437,27 @@ test("sidebar intent explicitly prepares full routes once and keeps payment read
   for (const link of links.values()) assert.equal(link.prefetch, false, "mounting a sidebar must not trigger every destination");
   assert.deepEqual(routes, []);
   assert.deepEqual(requests, []);
+  links.get("/invoices").onMouseEnter();
+  links.get("/invoices").onMouseLeave();
+  runIntent();
+  assert.deepEqual(requests, [], "passing over a sidebar item must not fetch or compile it");
+  assert.deepEqual(routes, []);
   links.get("/leads").onFocus();
   links.get("/leads").onMouseEnter();
-  assert.deepEqual(requests, [], "server-seeded Leads must not also fetch the same list through the API");
+  runIntent();
+  assert.deepEqual(requests, [leadsPath], "prepare the same list the destination will read");
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(requests.length, 0);
+  assert.equal(requests.length, 1, "repeated intent reuses the same in-flight request");
   links.get("/pipeline").onTouchStart();
   links.get("/invoices").onMouseEnter();
+  runIntent();
   links.get("/meetings").onFocus();
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(requests, [pipelinePath, "/api/invoices", "/api/meetings"]);
+  assert.deepEqual(requests, [leadsPath, pipelinePath, "/api/invoices", "/api/meetings"]);
   assert.equal(api.getCachedApiRead("/api/invoices"), undefined);
   assert.equal(api.getCachedApiRead("/api/meetings"), undefined);
+  await api.apiRequest(pipelinePath, { maxAgeMs: 30000 });
+  assert.equal(requests.filter(path => path === pipelinePath).length, 1, "Pipeline must reuse its completed preparation on mount");
   await api.apiRequest("/api/invoices", { usePrefetched: true });
   assert.equal(requests.filter(path => path === "/api/invoices").length, 1, "the initial destination consumes its completed intent read once");
   await api.apiRequest("/api/invoices");
@@ -1629,7 +1764,7 @@ test("a section click immediately replaces the old page with its destination, wh
     "@/lib/live-leads-client": { loadLeadDetailData: async path => { requests.push(path); } },
     "@/lib/crm-data": { apiRequest: async path => { requests.push(path); }, prefetchApiRead: async path => { requests.push(path); }, clearApiReadCache() {}, errorMessage: error => error.message },
   }, { Element: Anchor, window: { location: new URL("http://localhost/") } });
-  const user = { id: "actor", profile: { role: "admin", fullName: "CRM Admin" }, permissions: ["dashboard.view", "invoices.view"] };
+  const user = { id: "actor", profile: { role: "admin", fullName: "CRM Admin" }, permissions: ["dashboard.view", "invoices.view", "leads.view"] };
   const render = children => { index = 0; return AppShell({ user, children }); };
   const root = shellRoot;
   const click = (href, options = {}) => {
@@ -1653,12 +1788,17 @@ test("a section click immediately replaces the old page with its destination, wh
   assert.deepEqual(preparations, [], "clicking navigates once instead of racing a second route prefetch against the navigation");
   const html = renderToStaticMarkup(render("OLD DASHBOARD"));
   assert.match(html, /class="section-content" hidden="" inert="">OLD DASHBOARD<\/div>/, "previous content stays mounted but cannot be seen or focused");
-  assert.match(html, /Opening invoices/);
+  assert.match(html, /Opening Invoices/);
   assert.match(html, /aria-busy="true"/);
   assert.match(html, /nav-link-active" href="\/invoices"/);
   pending = false; pathname = "/invoices";
   assert.match(renderToStaticMarkup(render("ACTUAL INVOICE RECORDS")), /ACTUAL INVOICE RECORDS/);
   assert.deepEqual(requests, ["/api/invoices"]);
+  assert.equal(click("/leads"), true);
+  const loading = renderToStaticMarkup(render("ACTUAL INVOICE RECORDS"));
+  assert.match(loading, /aria-label="Leads loading"/);
+  assert.match(loading, /Opening leads/);
+  assert.equal(requests[1], `/api/leads?${new URLSearchParams({ timezone: Intl.DateTimeFormat().resolvedOptions().timeZone })}`);
 });
 
 test("operational screens ignore old responses after a section or lead changes and refresh existing data in place", async () => {

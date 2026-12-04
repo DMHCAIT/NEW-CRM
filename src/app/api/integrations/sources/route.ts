@@ -72,8 +72,8 @@ export async function PATCH(request: Request) {
     assertIntegrationAdmin(user);
     checkIntegrationOrigin(request);
     const input = parseInput(z.union([
-      z.object({ id: z.string().uuid(), is_active: z.boolean() }).strict(),
-      z.object({ id: z.string().uuid(), owner_id: z.string().uuid(), stage_id: z.union([z.string().uuid(), z.literal("")]) }).strict(),
+      z.object({ id: z.guid(), is_active: z.boolean() }).strict(),
+      z.object({ id: z.guid(), owner_id: z.guid(), stage_id: z.union([z.guid(), z.literal("")]) }).strict(),
     ]), await readJson(request));
     if ("owner_id" in input) {
       const { data: owner, error } = await supabase.from("profiles").select("id").eq("id", input.owner_id).eq("status", "active").is("deleted_at", null).maybeSingle();

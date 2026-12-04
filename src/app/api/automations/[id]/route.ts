@@ -18,7 +18,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   try {
     const { supabase } = await requireUser("automations.manage");
     const id = parseInput(uuid, (await context.params).id);
-    const input = parseInput(z.object({ lead_id: z.string().uuid().nullable().optional() }), await readJson(request));
+    const input = parseInput(z.object({ lead_id: z.guid().nullable().optional() }), await readJson(request));
     if (input.lead_id) await accessibleLead(supabase, input.lead_id);
     const { data, error } = await supabase.rpc("operational_run_automation", { p_id: id, p_lead_id: input.lead_id ?? null });
     databaseError(error);

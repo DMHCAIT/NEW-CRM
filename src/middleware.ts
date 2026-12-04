@@ -52,7 +52,7 @@ export async function middleware(request: NextRequest) {
     : undefined;
   let user: CurrentUser | null = null;
   try {
-    user = await loadCurrentUser(supabase, true);
+    user = await loadCurrentUser(supabase, false);
   } catch (error) {
     console.error("Unable to validate CRM session", error);
     return NextResponse.json({ error: "Session validation is unavailable. Contact your administrator." }, { status: 503 });

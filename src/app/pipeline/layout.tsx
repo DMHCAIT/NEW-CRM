@@ -1,5 +1,7 @@
 import "./pipeline.css";
+import { Suspense } from "react";
+import { SectionLoading } from "@/components/section-loading";
 
 export default function PipelineLayout({ children }: { children: React.ReactNode }) {
-  return children;
+  return <Suspense fallback={<SectionLoading title="Pipeline" />}>{children}</Suspense>;
 }

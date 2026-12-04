@@ -28,7 +28,7 @@ export async function POST(request: Request) {
     if (!administrator && !(user.profile.role === "accounts" && user.permissions.includes("courses.manage")))
       throw new HttpError(403, "You do not have permission to manage courses.");
     const input = parseInput(z.discriminatedUnion("kind", [
-      z.object({ kind: z.literal("course"), id: z.string().uuid().optional(), values: courseInput }),
+      z.object({ kind: z.literal("course"), id: z.guid().optional(), values: courseInput }),
       z.object({ kind: z.literal("company"), values: companyInput }),
     ]), await readJson(request));
     if (!administrator && input.kind !== "course")

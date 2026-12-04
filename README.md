@@ -10,13 +10,19 @@ Related-list timelines use compact date-grouped rows, right-aligned timestamps,
 and wrapping field changes. Notes, emails, calls and invoice events retain their
 full details without large padded event cards.
 
+Users with lead-edit permission can edit the latest note's text on leads they can access.
+Existing image attachments are retained, and concurrent edits are rejected rather
+than overwritten. The feature requires `202612040001_edit_lead_notes.sql` to be
+applied to the target database before deployment.
+
 ### Interactive performance
 
-The Leads page server-renders its first 100 accessible records and metadata with
-the signed-in user's database permissions. Search and dashboard filters apply
-before rendering; a different retained filter still loads its own matching data.
-Hydration reuses a fresh server result without a duplicate initial list request;
-prefetched server results older than 30 seconds are revalidated.
+The Leads page loads its first 50 accessible records and metadata with the
+signed-in user's database permissions. Sidebar intent starts the same request
+before navigation; the destination reuses in-flight or fresh cached results.
+Search, dashboard and retained filters still load their own matching data.
+Lead details load shared metadata alongside the scoped lead read, while related
+records wait until access to that lead has been verified.
 The Leads table includes a Note column showing the newest note for each lead.
 Image-only notes display "Image attachment"; leads without notes display a dash.
 Only one note per lead is fetched, within the existing bounded page read and
@@ -24,12 +30,11 @@ access permissions. Apply `202611160005_latest_note_column.sql` to add the colum
 once to existing saved Leads layouts; it can still be hidden through Columns.
 Lead list filters reuse fresh metadata even when the first visit is a filtered
 view. Cached data expires after 30 seconds; writes and manual refresh invalidate
-it. Lead pages fetch up to 100 records so page-size changes can reuse the same
-data; pagination advances from the last displayed lead. Additional pages load
+it. Lead pages fetch 50 records at a time; pagination advances from the last displayed
+lead. Additional pages load
 on navigation rather than speculative background reads, so an unused page cannot
 produce an error banner over successfully loaded leads. While a new filter is
 being fetched, the previous results stay visible and cannot be selected.
-Sidebar preparation requests the same 100-lead page so navigation can reuse it.
 Bulk status changes and transfers use batches of up to 100 leads; deletions run up
 to three requests concurrently. Failed or unavailable selections are retained.
 Ordinary lead-field updates and transfers skip custom-field settings reads;
@@ -112,6 +117,14 @@ Press Enter in the note editor to save, or Shift+Enter to insert a new line.
 The Add note button remains available, and failed saves keep the draft and images.
 The editor unlocks as soon as the database confirms the note; the timeline refreshes
 in the background. A failed refresh is reported as a refresh error, not a failed save.
+The timeline preserves the original author and creation time, and displays the
+latest editor and edit time separately after a note changes. Apply
+`202612040006_note_edit_metadata.sql` before deploying this display. Earlier edits
+cannot be attributed retroactively because their editor and time were not recorded.
+Note author names are resolved separately from active assignment options, so authors
+outside the current hierarchy or inactive/deleted accounts still display their name
+when their profile remains available. This lookup returns only names for notes the
+viewer is authorized to read; it does not add those users to assignment options.
 Apply migrations through `202611110008_note_images_5mb.sql` before using this feature. Notes and image
 bytes are saved atomically in the database; no public storage URL is created.
 Saved images appear as compact filename attachments, not full previews, in the
@@ -302,6 +315,8 @@ For routine local use, leave the production server running on the configured
 application port; return to `npm run dev` only when editing with hot reload.
 Rebuild and restart the production server after changing code. A loading skeleton
 does not remove development compilation or database latency.
+The Import screen loads the Excel parser only when an `.xlsx` file is selected;
+opening the page, downloading a CSV template and reading CSV files do not load it.
 
 #### Request latency and confirmed saves
 
@@ -378,6 +393,9 @@ The sidebar does not load unopened sections automatically. Hover, keyboard focus
 touch and clicks prepare only the intended destination, avoiding competing
 authentication, database and development-compilation requests. Leads and Pipeline
 do not automatically open the first four lead records in the background.
+Mouse hover waits 150 ms and cancels when the pointer leaves, preventing a pass
+across the sidebar from compiling and fetching unused pages. Keyboard focus,
+touch and clicks still prepare immediately; clicking cancels any pending hover.
 Explicit full route preparation is deduplicated for 25 seconds; automatic Link
 viewport prefetch is disabled so it cannot compete with the intended destination.
 Intended client-rendered sections use Next Link's full prefetch rather than the
@@ -397,6 +415,10 @@ Operational sections start fresh data reads on hover, focus, touch or click.
 The destination consumes that preparation once, even if it finishes before the
 route mounts; a completed preparation expires after five seconds. This bounded,
 20-entry browser-only handoff is not a reusable financial response cache.
+Concurrent mounts and development Strict Mode effect replay share the same
+handoff rather than issuing a duplicate read. Pipeline intent uses the same
+30-second response cache as the analytics screen instead of discarding its
+completed preparation and fetching it again.
 Completed preparations also provide the destination's first render synchronously,
 avoiding another loading flash in operational pages, Users, Reports and Settings.
 Access settings and administrator integration panels participate in section
@@ -576,16 +598,9 @@ records into the live database.
   dashboard drill-downs retain their UTC date semantics and reporting scope.
   Search covers stored lead/contact fields, ownership, stage, IDs and timestamps;
   localized display-only date strings are not a searchable database field.
-- Pipeline returns at most **25 cards per stage**, with independent Next/Previous
-  controls. Search, owner, stage, My Leads and sorting run on the server. All three
-  sort modes have stable cursors, including null follow-up dates. This bounds the
-  DOM on desktop, tablet and mobile instead of rendering the whole database.
-  Pipeline skips saved-filter, column-preference and lead-configuration reads that
-  the board does not use. Stage queries begin as soon as the stage list arrives,
-  without waiting for the staff list. Returned IDs are deduplicated and lead
-  records are fetched in shared batches of at most 100 IDs, still under the
-  caller's RLS policies. Twelve full stages therefore need three record reads,
-  not twelve; stage cursors and ordering are preserved. No new migration is needed.
+- The Pipeline stage list paginates accessible Hot and Prospect leads in one
+  table. Search, owner, stage, My Leads and sorting run on the server, with stable
+  cursors for all three sort modes, including null follow-up dates.
 - Lead API responses include `Server-Timing` entries for `auth` and `data` so the
   browser Network panel can distinguish authentication latency from database work.
   Responses stay private/no-store; timings contain no credentials or record data.
@@ -964,6 +979,50 @@ and managers see their own and active recursive reportees' assigned leads.
 Admin and Super Admin see all RLS-accessible leads, including unassigned leads.
 Maintain the Reporting to hierarchy in Users for team dashboards.
 
+### Pipeline analytics
+
+Pipeline opens an analytics view; the editable Hot and Prospect list is
+available through **Stage list**. The analytics include all accessible,
+non-archived, unmerged leads currently in Hot or Prospect, regardless of
+expected closure date. The lead table displays each expected closure date.
+Leads with invalid or missing fees are counted but excluded from fee sums and
+identified in the analytics. The analytics team filter selects a reporting
+hierarchy, while the stage list owner filter selects individual assignees, so
+their counts match only when their other filters and selected people match.
+All sums are calculated in the database across the full selection; the lead
+table is paginated.
+
+Counselors see their own assignments. Team leads and managers see assignments
+in their active reporting hierarchy. Admins with `users.view` and Super Admins
+see all assignments, including unassigned leads; an Admin without `users.view`
+is limited to their reporting hierarchy. Both `pipeline.view` and `leads.view`
+are required. The database function independently verifies the session,
+permissions and hierarchy. Accounts users cannot use this analytics view.
+
+There is no separate team table: each team is the reporting group of a team
+lead. Each counselor is attributed to their nearest team lead and nearest
+manager, including in nested hierarchies. Filters select those individual
+groups, preventing duplicate breakdown totals. Manager and team totals include
+leads owned directly by managers and team leads as well as counselors. The
+owner breakdown shows each of these owners' direct assignments; its filter
+does not select the owner's entire reporting hierarchy. Selecting a team hides
+the manager breakdown and retains the team total and individual owner rows,
+including the team lead's own assignments. Unassigned leads and other assignments
+remain in authorized overall totals without a separate assignments notice.
+Owners without a team lead or manager are also identified separately. The existing
+schema has no separate lead-status field, so the table displays lead stage.
+Accounts with the same name (ignoring case and surrounding whitespace) and
+role are grouped in analytics; their leads and filters are combined even if
+the accounts represent different people. Deleted profiles are not listed,
+but their leads remain in authorized overall totals as other assignments.
+The stage distribution shows lead-count shares and expected fees for the current filters.
+
+Before deploying this analytics update, apply the pending
+`supabase/migrations/202612040005_pipeline_owner_totals.sql` in the intended
+environment using the normal migration process. It updates the read-only
+analytics function without changing lead records. The migration is not applied
+to the live database by this change.
+
 New lead opens a dedicated `/leads/new` page instead of expanding the list.
 The page retains configured fields, assignment permissions and duplicate-policy
 confirmation. Saving opens the created lead; Back to leads returns to the list.
@@ -1043,23 +1102,24 @@ load newly discovered choices.
 
 Authenticated pages reuse the retained demo design system (Inter typography,
 navy navigation, compact cards, tables, badges and form controls). The dashboard
-chart uses actual seven-day lead counts, the pipeline journey uses configured
-stages, lead details use overview/notes/activity/email tabs, and internal meetings
+chart uses actual seven-day lead counts, lead details use overview/notes/activity/email tabs, and internal meetings
 use the calendar/agenda layout with staff attendees, Zoom join links, and
 email/ICS invitations. Only managers and administrators can schedule meetings.
 Reports, invoices, users, integrations, import and
 settings share the same styling with live data and existing permission checks.
 
-Pipeline uses a unified Kanban workspace with configured stage columns, record
-counts, owner and stage filters, My leads only, and search across lead contact,
-course, country and owner information. Sort cards by newest, next follow-up
-(unscheduled last), or name. Clear filters restores all accessible records.
-The admissions journey is available in an expandable guide rather than a
-second permanently visible stage track. Cards retain lead details, owner,
-follow-up and stage menus; drag-and-drop and menus save through the same
-permission-checked stage update. Concurrent moves are blocked while saving,
-errors are displayed, and read-only users cannot move cards. Leads without a
-currently configured stage appear in No active stage.
+The Pipeline stage list shows accessible Hot and Prospect leads in a paginated
+table with a total matching count, a multi-select owner filter, a stage filter, My leads only, and search across lead contact,
+course, country and owner information. Sort by newest, next follow-up
+(unscheduled last), or name. Clear filters restores the Hot and Prospect list.
+Users with lead-edit permission can change a lead's stage from its row. Changes
+to another stage remove the lead from this list; concurrent updates are blocked
+and errors are displayed. Read-only users cannot change stages.
+Opening a lead from Deals or Pipeline provides a Back button to that view with
+its selected filters and page retained. Pipeline restoration is available during
+same-tab navigation; its filters reset after a full browser reload.
+Multiple-owner filtering requires the local `202612040003_pipeline_multiple_owners.sql`
+migration to be applied in the target environment before deploying the change.
 Empty states are genuine; sample leads, fabricated chart trends and simulated
 provider actions are never substituted for missing database/provider data.
 

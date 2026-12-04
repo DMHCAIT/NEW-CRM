@@ -5,7 +5,7 @@ import { checkOrigin } from "@/lib/server/login";
 import { dbError, uuid } from "@/lib/live-leads";
 
 type Context = { params: Promise<{ id: string }> };
-const schema = z.object({ token: z.string().uuid() }).strict();
+const schema = z.object({ token: z.guid() }).strict();
 
 export async function POST(request: Request, context: Context) {
   try {

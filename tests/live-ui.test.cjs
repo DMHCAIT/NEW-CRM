@@ -47,6 +47,7 @@ function load(relative, overrides = {}) {
   }).outputText;
   new Function("exports", "require", output)(api, (name) => {
     if (name.endsWith(".css")) return {};
+    if (name === "next/navigation" && name in overrides) return { useSearchParams: () => new URLSearchParams(), ...overrides[name] };
     if (name in overrides) return name === "@/lib/server/auth"
       ? { ...overrides[name], requirePageUser: overrides[name].requirePageUser ?? overrides[name].requireUser }
       : overrides[name];
@@ -304,7 +305,11 @@ for (const [name, file, options] of cases) test(`live UI renders ${name} inside 
     assert.match(html, /Dubai/);
     assert.match(html, /New field type/);
   }
-  if (name === "pipeline") assert.match(html, /class="pipeline-journey-steps"/);
+  if (name === "pipeline") {
+    assert.match(html, /aria-label="Pipeline view"/);
+    assert.match(html, /Pipeline analytics/);
+    assert.match(html, />Stage list<\/button>/);
+  }
   if (name === "reports") assert.match(html, /class="reports-grid"/);
   if (name === "access-users") assert.match(html, /aria-current="page">User exceptions/);
   if (name === "login-activity") {
@@ -697,6 +702,46 @@ test("matching count uses the filtered database total and exposes loading and er
   }
 });
 
+test("refresh updates filtered lead rows and count without changing the current view", async () => {
+  const selected = { ...filter, query: "Alex", quickView: "My Leads", criteria: [{ id: "stage", field: "stage", operator: "is", value: stages[0].name }] };
+  const paths = [], refreshes = [];
+  let listData = live, total = 1;
+  const api = load("src\\components\\leads-workspace.tsx", {
+    react: { ...hookStates([]), useLayoutEffect() {}, useMemo: factory => factory() },
+    "@/components/lead-filter-state": { useLeadFilterState: () => null, useLeadNavigation: () => null },
+    "@/lib/crm-data": { ...crm, subscribeApiWrites: () => () => {} },
+    "@/lib/live-leads-client": { ...liveMock, useLiveLeadData(path) {
+      paths.push(path);
+      if (new URL(path, "https://crm.test").searchParams.has("count")) {
+        return { data: { total }, loading: false, refreshing: false, error: "", reload: async () => { refreshes.push("count"); total = 2; } };
+      }
+      return { data: listData, loading: false, refreshing: false, error: "", setError() {}, reload: async () => {
+        refreshes.push("rows");
+        listData = { ...live, leads: [lead, { ...lead, id: "lead-2", name: "Alex Second" }] };
+      } };
+    } },
+  });
+  const render = () => {
+    const workspace = elements(api.default({ initialFilter: selected }));
+    const header = workspace.find(node => node.type === api.LeadViewBar);
+    return { workspace, header, bar: elements(api.LeadViewBar(header.props)) };
+  };
+  const before = render();
+  const initialPaths = [...paths];
+  const button = before.bar.find(node => node.props?.["aria-label"] === "Refresh leads");
+  assert.ok(button);
+  assert.equal(button.props.disabled, false);
+  assert.equal(before.bar.find(node => node.props?.className === "leads-view-count").props.children, "1");
+  button.props.onClick();
+  await Promise.resolve();
+  const after = render();
+  assert.deepEqual(refreshes.sort(), ["count", "rows"]);
+  assert.deepEqual(paths.slice(2), initialPaths);
+  assert.deepEqual(after.header.props.filter, selected);
+  assert.equal(after.bar.find(node => node.props?.className === "leads-view-count").props.children, "2");
+  assert.equal(after.workspace.filter(node => node.props?.className === "lead-cell").length, 2);
+});
+
 test("lead column widths stay compact and stable with long values and additional rows", async () => {
   const { chromium } = require("playwright-core");
   const browser = await chromium.launch({ channel: "msedge", headless: true });
@@ -959,6 +1004,7 @@ test("Next lead uses active filters and the current cursor across page boundarie
       return elements(NextLeadButton({
         lead: outcome === "missing-date" ? { ...lead, createdAt: undefined } : lead,
         disabled: outcome === "disabled", isSaving: () => saving,
+        returnTo: outcome === "next" ? "/pipeline?restore=1" : undefined,
       }));
     };
     const button = () => render().find(node => node.props?.["aria-label"] === "Next lead");
@@ -981,7 +1027,7 @@ test("Next lead uses active filters and the current cursor across page boundarie
       assert.equal(params.get("pageSize"), "10", "fetch a bounded page after the current record, not only the already displayed page");
       assert.equal(paths[0].options.maxAgeMs, 0, "recheck live matching leads rather than stale list data");
     }
-    assert.deepEqual(destinations, outcome === "next" ? ["/leads/next-matching-lead"] : []);
+    assert.deepEqual(destinations, outcome === "next" ? ["/leads/next-matching-lead?returnTo=%2Fpipeline%3Frestore%3D1"] : []);
     assert.equal(assignments.length, ["next", "assignment-error"].includes(outcome) ? 1 : 0, "do not transfer if there is no next lead or a save is in flight");
     if (outcome === "end") {
       assert.equal(button().props.disabled, true);
@@ -2795,29 +2841,37 @@ test("dashboard links apply their filter on the first Leads request without flas
   assert.notEqual((await renderRoute()).key, route.key, "returning to all leads resets the filter workspace");
 });
 
-test("pipeline filters, sorts and moves records with permission and concurrent-save guards", async () => {
+test("pipeline stage list filters, pages and updates records with permission and save guards", async () => {
   const states = [], refs = [], requests = [];
   let index = 0, refIndex = 0, error = "", finishSave, failSave, reloads = 0;
+  const pipelineStages = [{ id: "hot", name: "Hot" }, { id: "prospect", name: "Prospect" }, { id: "cold", name: "Cold" }];
+  const nextCursor = { id: "lead-2", createdAt: "2026-10-20T09:00:00Z" };
   let pipelineData = {
-    ...live,
+    ...live, stages: pipelineStages,
     leads: [
-      lead,
-      { ...lead, id: "lead-2", name: "Zara Patel", assigneeId: undefined, assignee: "", stageId: undefined, createdAt: "2026-10-22T09:00:00Z", followUpAt: undefined },
-      { ...lead, id: "lead-3", name: "Bea Evans", stageId: stages[1].id, createdAt: "2026-10-20T09:00:00Z", followUpAt: "2019-01-01T09:00:00Z" },
+      { ...lead, stageId: "hot", stage: "Hot" },
+      { ...lead, id: "lead-2", name: "Bea Evans", assigneeId: undefined, assignee: "", stageId: "prospect", stage: "Prospect" },
+      { ...lead, id: "lead-3", name: "Zara Patel", stageId: "cold", stage: "Cold" },
     ],
   };
   const Component = load("src\\app\\pipeline\\page.tsx", {
+    "@/components/lead-filter-state": { usePipelineReturnState: () => null },
     "@/lib/live-leads-client": { ...liveMock, useLiveLeadData: path => {
       const params = new URL(path,"http://localhost").searchParams;
+      assert.equal(params.get("layout"), "table");
       const filter = params.has("filter") ? JSON.parse(params.get("filter")) : { ...liveMock.emptyFilter() };
-      const owner = params.get("owner"), stage = params.get("stage"), sort = params.get("sort") ?? "newest";
+      const owners = params.getAll("owner"), stage = params.get("stage"), sort = params.get("sort") ?? "newest";
       let rows = load("src\\lib\\lead-filters.ts").filterLeads(pipelineData.leads,filter,new Date(),{ currentUserId: user.id });
-      rows = rows.filter(row => (!owner || (owner === "__unassigned" ? !row.assigneeId : row.assigneeId === owner))
-        && (!stage || (stage === "__none" ? !row.stageId : row.stageId === stage)));
+      rows = rows.filter(row => ["Hot", "Prospect"].includes(row.stage)
+        && (!owners.length || owners.includes(row.assigneeId || "__unassigned"))
+        && (!stage || row.stageId === stage));
       const time = (value, fallback) => value ? Date.parse(value) : fallback;
       rows.sort((a,b) => (sort === "name" ? a.name.localeCompare(b.name) : sort === "followUp"
         ? time(a.followUpAt,Infinity)-time(b.followUpAt,Infinity) : time(b.createdAt,0)-time(a.createdAt,0)) || a.name.localeCompare(b.name));
-      return { data: { ...pipelineData, leads: rows }, loading: false, error, reload: async () => { reloads++; }, setError: value => { error = value; } };
+      const secondPage = params.has("cursor");
+      return { data: { ...pipelineData, leads: secondPage ? rows.slice(1) : rows.slice(0, 1),
+        hasMore: !secondPage && rows.length > 1, nextCursor: rows.length > 1 ? nextCursor : null },
+        loading: false, error, reload: async () => { reloads++; }, setError: value => { error = value; } };
     } },
     "@/lib/crm-data": { ...crm, apiRequest: (...args) => { requests.push(args); return new Promise((resolve, reject) => { finishSave = resolve; failSave = reject; }); } },
     react: {
@@ -2826,62 +2880,154 @@ test("pipeline filters, sorts and moves records with permission and concurrent-s
       useState(initial) { const key = index++; if (!(key in states)) states[key] = typeof initial === "function" ? initial() : initial; return [states[key], value => { states[key] = typeof value === "function" ? value(states[key]) : value; }]; },
     },
   }).default;
-  const render = () => { index = 0; refIndex = 0; return elements(Component()); };
+  let shell = elements(Component());
+  assert.ok(shell.some(node => node.type?.name === "PipelineAnalyticsDashboard"));
+  shell.find(node => node.type === "button" && node.props.children === "Stage list").props.onClick();
+  index = 0;
+  shell = elements(Component());
+  const table = shell.find(node => node.type?.name === "PipelineTable");
+  assert.ok(table);
+  states.length = 0;
+  const render = () => { index = 0; refIndex = 0; return elements(table.type(table.props)); };
   const menu = label => render().find(node => node.props?.ariaLabel === label);
-  const cards = () => render().filter(node => node.type === "article");
+  const names = () => render().filter(node => node.props?.className === "pipeline-lead-name").map(node => node.props.children);
+  const button = name => render().find(node => node.type === "button" && node.props.children === name);
   const search = value => render().find(node => node.props?.["aria-label"] === "Search pipeline").props.onChange({ target: { value } });
   const clear = () => render().find(node => node.type === "button" && Array.isArray(node.props.children) && node.props.children.includes("Clear filters")).props.onClick();
-  assert.equal(cards().length, 3);
-  menu("Filter by owner").props.onChange("__unassigned");
-  assert.deepEqual(cards().map(card => card.props["aria-label"]), ["Zara Patel"]);
+  assert.deepEqual(names(), ["Alex Morgan"]);
+  assert.deepEqual(menu("Filter by stage").props.options.map(option => option.label), ["Hot and Prospect", "Hot", "Prospect"]);
+  button("Next").props.onClick();
+  assert.deepEqual(names(), ["Bea Evans"]);
+  button("Previous").props.onClick();
+  assert.deepEqual(names(), ["Alex Morgan"]);
+  assert.equal(menu("Filter by owner").props.multiple, true);
+  menu("Filter by owner").props.onChange(["__unassigned"]);
+  assert.deepEqual(names(), ["Bea Evans"]);
+  menu("Filter by owner").props.onChange(["__unassigned", id]);
+  assert.deepEqual(names(), ["Alex Morgan"]);
+  button("Next").props.onClick();
+  assert.deepEqual(names(), ["Bea Evans"]);
   clear();
-  menu("Filter by stage").props.onChange(stages[1].id);
-  assert.deepEqual(cards().map(card => card.props["aria-label"]), ["Bea Evans"]);
-  clear();
-  menu("Filter by stage").props.onChange("__none");
-  assert.deepEqual(cards().map(card => card.props["aria-label"]), ["Zara Patel"]);
+  menu("Filter by stage").props.onChange("prospect");
+  assert.deepEqual(names(), ["Bea Evans"]);
   clear();
   render().find(node => node.type === "input" && node.props.type === "checkbox").props.onChange({ target: { checked: true } });
-  assert.equal(cards().length, 2);
+  assert.deepEqual(names(), ["Alex Morgan"]);
   clear();
-  search("  CLINICAL ");
-  assert.equal(cards().length, 3);
   search("no matches");
-  assert.equal(cards().length, 0);
+  assert.deepEqual(names(), []);
   clear();
-  pipelineData = { ...pipelineData, leads: pipelineData.leads.map(item => ({ ...item, stageId: stages[0].id })) };
   menu("Sort pipeline").props.onChange("name");
-  assert.deepEqual(cards().map(card => card.props["aria-label"]), ["Alex Morgan", "Bea Evans", "Zara Patel"]);
-  menu("Sort pipeline").props.onChange("followUp");
-  assert.deepEqual(cards().map(card => card.props["aria-label"]), ["Bea Evans", "Alex Morgan", "Zara Patel"]);
-  menu("Sort pipeline").props.onChange("newest");
-  assert.deepEqual(cards().map(card => card.props["aria-label"]), ["Zara Patel", "Alex Morgan", "Bea Evans"]);
-  await menu("Stage for Alex Morgan").props.onChange(stages[0].id);
+  assert.deepEqual(names(), ["Alex Morgan"]);
+  await menu("Stage for Alex Morgan").props.onChange("hot");
   assert.equal(requests.length, 0, "same-stage moves do not write");
-  menu("Stage for Alex Morgan").props.onChange(stages[1].id);
-  menu("Stage for Bea Evans").props.onChange(stages[2].id);
+  menu("Stage for Alex Morgan").props.onChange("prospect");
+  menu("Stage for Alex Morgan").props.onChange("cold");
   assert.equal(requests.length, 1, "only one move may save at a time");
-  assert.deepEqual(requests[0], ["/api/leads/lead-1", { method: "PATCH", body: { stageId: stages[1].id } }]);
+  assert.deepEqual(requests[0], ["/api/leads/lead-1", { method: "PATCH", body: { stageId: "prospect" } }]);
   finishSave({});
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(reloads, 1);
   assert.ok(render().some(node => node.props?.role === "status"));
-  menu("Stage for Alex Morgan").props.onChange(stages[2].id);
+  menu("Stage for Alex Morgan").props.onChange("cold");
   failSave(new Error("Stage update denied"));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(error, "Stage update denied");
   assert.equal(reloads, 1);
-  const drop = render().find(node => node.props?.["aria-label"] === `${stages[2].name}: 0 leads`);
-  drop.props.onDrop({ preventDefault() {}, dataTransfer: { getData: () => "lead-1" } });
-  assert.equal(requests.length, 2, "unrelated dragged text cannot move a lead");
-  cards().find(card => card.props["aria-label"] === "Alex Morgan").props.onDragStart({ dataTransfer: { setData() {} } });
-  render().find(node => node.props?.["aria-label"] === `${stages[2].name}: 0 leads`).props.onDrop({ preventDefault() {}, dataTransfer: { getData: () => "lead-1" } });
-  assert.equal(requests.length, 3);
-  finishSave({});
-  await new Promise(resolve => setImmediate(resolve));
+  pipelineData = { ...pipelineData, leads: pipelineData.leads.map(item => item.id === "lead-1" ? { ...item, closureFee: null } : item) };
+  assert.ok(render().some(node => node.type === "td" && node.props.children === "Invalid amount"));
   pipelineData = { ...pipelineData, user: { ...user, permissions: ["pipeline.view"] } };
-  assert.ok(cards().every(card => card.props.draggable === false));
   assert.equal(menu("Stage for Alex Morgan"), undefined);
+});
+
+test("Pipeline stage-list lead links restore the selected filters and cursor page", () => {
+  const states = [], refs = [], snapshot = { current: null }, paths = [];
+  let index = 0, refIndex = 0, restore = false;
+  const cursor = { id: "lead-2", createdAt: "2026-10-20T09:00:00Z" };
+  const Page = load("src\\app\\pipeline\\page.tsx", {
+    "next/navigation": { useSearchParams: () => new URLSearchParams(restore ? "restore=1" : "") },
+    "@/components/lead-filter-state": { usePipelineReturnState: () => snapshot },
+    "@/lib/live-leads-client": { ...liveMock, useLiveLeadData: path => {
+      paths.push(path);
+      return { data: { ...live, stages: [{ id: "hot", name: "Hot" }], hasMore: true, nextCursor: cursor },
+        loading: false, error: "", reload() {}, setError() {} };
+    } },
+    react: { ...React,
+      useRef(initial) { const key = refIndex++; return refs[key] ?? (refs[key] = { current: initial }); },
+      useState(initial) { const key = index++; if (!(key in states)) states[key] = typeof initial === "function" ? initial() : initial; return [states[key], value => { states[key] = typeof value === "function" ? value(states[key]) : value; }]; },
+    },
+  }).default;
+  const renderPageNodes = () => { index = 0; return elements(Page()); };
+  let page = renderPageNodes();
+  page.find(node => node.type === "button" && node.props.children === "Stage list").props.onClick();
+  page = renderPageNodes();
+  let table = page.find(node => node.type?.name === "PipelineTable");
+  states.length = 0;
+  const renderTable = () => { index = 0; refIndex = 0; return elements(table.type(table.props)); };
+  renderTable().find(node => node.props["aria-label"] === "Search pipeline").props.onChange({ target: { value: "Alex" } });
+  renderTable().find(node => node.props.ariaLabel === "Filter by owner").props.onChange([id, "__unassigned"]);
+  renderTable().find(node => node.props.ariaLabel === "Filter by stage").props.onChange("hot");
+  renderTable().find(node => node.props.ariaLabel === "Sort pipeline").props.onChange("name");
+  renderTable().find(node => node.type === "input" && node.props.type === "checkbox").props.onChange({ target: { checked: true } });
+  renderTable().find(node => node.type === "button" && node.props.children === "Next").props.onClick();
+  const link = renderTable().find(node => node.props.className === "pipeline-lead-name");
+  assert.equal(new URL(link.props.href, "http://localhost").searchParams.get("returnTo"), "/pipeline?restore=1");
+  link.props.onClick();
+  assert.deepEqual(snapshot.current, { view: "table", query: "Alex", mine: true, owners: [id, "__unassigned"], stage: "hot", sort: "name", page: 1, cursors: [null, cursor] });
+  restore = true; states.length = 0; refs.length = 0;
+  page = renderPageNodes();
+  table = page.find(node => node.type?.name === "PipelineTable");
+  assert.ok(table);
+  states.length = 0;
+  const nodes = renderTable();
+  assert.equal(nodes.find(node => node.props["aria-label"] === "Search pipeline").props.value, "Alex");
+  assert.equal(nodes.find(node => node.props.ariaLabel === "Filter by stage").props.value, "hot");
+  assert.ok(nodes.some(node => node.type === "span" && Array.isArray(node.props.children) && node.props.children.join("") === "Page 2"));
+  const params = new URL(paths.at(-1), "http://localhost").searchParams;
+  assert.deepEqual(params.getAll("owner"), [id, "__unassigned"]);
+  assert.equal(params.get("stage"), "hot");
+  assert.equal(params.get("sort"), "name");
+  assert.ok(params.has("cursor"));
+  states.length = 0;
+  page = renderPageNodes();
+  page.find(node => node.type === "button" && node.props.children === "Analytics").props.onClick();
+  page = renderPageNodes();
+  page.find(node => node.type === "button" && node.props.children === "Stage list").props.onClick();
+  page = renderPageNodes();
+  assert.equal(page.find(node => node.type?.name === "PipelineTable").props.initialState, undefined);
+});
+
+test("Pipeline shows the exact filtered total independently of its page and reports count errors", () => {
+  const states = [], refs = [], snapshot = { current: null };
+  let index = 0, refIndex = 0, countResult = { data: { total: 115 }, loading: false, refreshing: false, error: "", reload: async () => {} };
+  const Page = load("src\\app\\pipeline\\page.tsx", {
+    "@/components/lead-filter-state": { usePipelineReturnState: () => snapshot },
+    "@/lib/live-leads-client": { ...liveMock, useLiveLeadData: path => new URL(path, "http://localhost").searchParams.has("count")
+      ? countResult
+      : { data: { ...live, stages: [{ id: "hot", name: "Hot" }], hasMore: true, nextCursor: { id: lead.id, createdAt: lead.createdAt } },
+        loading: false, error: "", reload() {}, setError() {} } },
+    react: { ...React, useEffect() {},
+      useRef(initial) { const key = refIndex++; return refs[key] ?? (refs[key] = { current: initial }); },
+      useState(initial) { const key = index++; if (!(key in states)) states[key] = typeof initial === "function" ? initial() : initial; return [states[key], value => { states[key] = typeof value === "function" ? value(states[key]) : value; }]; },
+    },
+  }).default;
+  const renderPage = () => { index = 0; return elements(Page()); };
+  renderPage().find(node => node.type === "button" && node.props.children === "Stage list").props.onClick();
+  const table = renderPage().find(node => node.type?.name === "PipelineTable");
+  states.length = 0;
+  const renderTable = () => { index = 0; refIndex = 0; return elements(table.type(table.props)); };
+  let nodes = renderTable();
+  const count = () => renderTable().find(node => node.type?.name === "PipelineCount");
+  const renderCount = () => { const component = count(); return elements(component.type(component.props)); };
+  assert.equal(renderCount().find(node => node.props["aria-label"] === "Total matching leads").props.children, "115 total");
+  nodes.find(node => node.props.ariaLabel === "Filter by owner").props.onChange([id, "__unassigned"]);
+  const filteredPath = count().props.path;
+  assert.deepEqual(new URL(filteredPath, "http://localhost").searchParams.getAll("owner"), [id, "__unassigned"]);
+  renderTable().find(node => node.type === "button" && node.props.children === "Next").props.onClick();
+  assert.equal(count().props.path, filteredPath, "pagination does not change or recount the filter total");
+  countResult = { ...countResult, data: null, error: "Database unavailable" };
+  assert.equal(renderCount().find(node => node.props["aria-label"] === "Total matching leads").props.children, "Count unavailable");
+  assert.ok(renderCount().some(node => node.props.role === "alert"));
 });
 
 test("integration setup exposes masked credentials, login warnings and separate SMTP test controls", async t => {
@@ -3672,7 +3818,7 @@ test("Deals page restricts roles and queries only the two converted stages", asy
   });
   assert.match(html, /Deal 0/);
   assert.doesNotMatch(html, /Deal 50/);
-  assert.match(html, /class="deal-name-link" href="\/leads\/deal-0"/);
+  assert.match(html, /class="deal-name-link" href="\/leads\/deal-0\?returnTo=%2Fdeals"/);
   assert.doesNotMatch(html, /Open lead|deal-open-link|on this page<\/span>/);
   assert.match(html, /status-pill pill-green/);
   assert.match(html, /<dt>Total deals<\/dt><dd>1,321<\/dd>/);
@@ -3703,7 +3849,7 @@ test("Deals page restricts roles and queries only the two converted stages", asy
     assert.equal(await firstLead.locator("span").last().evaluate(node => getComputedStyle(node).textDecorationLine), "none");
     await firstLead.focus();
     assert.equal(await firstLead.evaluate(node => node === document.activeElement), true);
-    assert.equal(await firstLead.getAttribute("href"), "/leads/deal-0");
+    assert.equal(await firstLead.getAttribute("href"), "/leads/deal-0?returnTo=%2Fdeals");
     assert.equal(await page.locator("thead th").count(), 4);
     assert.equal(await page.locator("tbody tr").first().getByRole("link").count(), 1);
     assert.equal(await page.getByRole("definition").first().textContent(), "1,321");
@@ -4190,6 +4336,8 @@ test("Deals snapshot Apply, Clear, pagination and browser history update immedia
   assert.equal(fixture.total(), "334");
   fixture.render().find(node => node.type === "button" && node.props.children === "Next").props.onClick();
   assert.equal(window.location.search, "?page=2");
+  let link = fixture.render().find(node => node.props.className === "deal-name-link");
+  assert.equal(new URL(link.props.href, "http://localhost").searchParams.get("returnTo"), "/deals?page=2");
   fixture.apply({ period: "today" });
   assert.equal(fixture.total(), "1");
   assert.equal(window.location.search, "?period=today", "applying filters resets pagination");
@@ -4206,6 +4354,8 @@ test("Deals snapshot Apply, Clear, pagination and browser history update immedia
   assert.equal(fixture.history.length, changes, "Back/Forward must not push another history entry");
   fixture.apply({ period: "year", year: "2026", stage: "already_enrolled" });
   assert.equal(fixture.total(), "1");
+  link = fixture.render().find(node => node.props.className === "deal-name-link");
+  assert.equal(new URL(link.props.href, "http://localhost").searchParams.get("returnTo"), window.location.pathname + window.location.search);
   assert.equal(fixture.requests.length, 0, "fresh snapshot changes must never wait for the server");
   const { filterDealSnapshot } = load("src\\lib\\deals.ts");
   const samples = Array.from({ length: 5 }, () => {
@@ -4335,6 +4485,29 @@ test("Accounts deal details remain read-only and return to Deals without general
   assert.match(html, /href="\/deals"[^>]*>[\s\S]*?Back to deals/);
   assert.match(html, /Read only/);
   assert.doesNotMatch(html, /aria-label="Next lead"|Click to call|Autosave enabled/);
+});
+
+test("lead detail Back preserves validated source during loading, errors, and loaded states", async () => {
+  const { leadReturnDestination } = load("src\\lib\\lead-return.ts");
+  for (const invalid of ["https://evil.test/deals", "//evil.test/deals", "/deals/other", "/deals#section", "/pipeline", "/pipeline?restore=1&extra=1", "/deals\\..\\users"]) {
+    assert.equal(leadReturnDestination(invalid), null, invalid);
+  }
+  for (const returnTo of ["/pipeline?restore=1", "/deals?period=year&year=2026&page=2", "https://evil.test/deals", ""]) {
+    const destination = leadReturnDestination(returnTo);
+    for (const status of ["loading", "error", "loaded"]) {
+      const html = await renderPage("src\\app\\leads\\[id]\\page.tsx", { overrides: {
+        "next/navigation": { useParams: () => ({ id: lead.id }), useRouter: () => ({ push() {} }),
+          useSearchParams: () => new URLSearchParams({ returnTo }) },
+        "@/lib/live-leads-client": { ...liveMock, useLiveLeadData: () => ({
+          data: status === "loaded" ? { ...live, lead, notes: [], activities: [], emails: [] } : null,
+          loading: status === "loading", error: status === "error" ? "Unavailable" : "", reload() {}, setError() {},
+        }) },
+      } });
+      const backHref = (destination?.href ?? "/leads").replaceAll("&", "&amp;");
+      assert.ok(html.includes(`href="${backHref}"`), `${status}: ${returnTo}`);
+      assert.ok(html.includes(destination?.label ?? "Back to leads"), `${status}: ${returnTo}`);
+    }
+  }
 });
 
 test("stage automation creation selects an available stage and displays the saved rule", async () => {
@@ -4771,6 +4944,96 @@ test("lead workspace keeps notes separate from overview and email history", asyn
   assert.match(html, /Notes timeline/);
   assert.doesNotMatch(html, /Overview timeline|Email timeline|Edit lead|SMTP account/);
   assert.doesNotMatch(html, /No records yet/);
+});
+
+test("editing a lead note saves the selected note and updates the timeline without changing attachments", async () => {
+  const states = [], refs = [], writes = [];
+  let stateIndex = 0, refIndex = 0, refreshes = 0;
+  const image = { id: "image-1", filename: "note.png" };
+  let data = { ...live, lead, notes: [
+    { id: "note-1", content: "Original", images: [image], created_at: lead.createdAt, user_id: id },
+    { id: "note-2", content: "Older", images: [], created_at: "2026-10-20T09:00:00Z", user_id: id },
+    { id: "note-3", content: "Oldest", images: [], created_at: "2026-10-19T09:00:00Z", user_id: id },
+  ], activities: [], emails: [] };
+  const Component = load("src\\app\\leads\\[id]\\page.tsx", {
+    react: { ...React, useEffect() {},
+      useRef(initial) { const key = refIndex++; return refs[key] ?? (refs[key] = { current: initial }); },
+      useState(initial) { const key = stateIndex++; if (!(key in states)) states[key] = typeof initial === "function" ? initial() : initial; return [states[key], value => { states[key] = typeof value === "function" ? value(states[key]) : value; }]; },
+    },
+    "next/navigation": { useParams: () => ({ id: lead.id }), useRouter: () => ({}) },
+    "@/lib/crm-data": { ...crm, apiRequest: async (url, options) => { writes.push({ url, options }); return { ok: true }; } },
+    "@/lib/live-leads-client": { ...liveMock, useLiveLeadData: () => ({
+      data, error: "", loading: false, setError() {}, acceptData: update => { data = update(data); },
+      reload: async () => { refreshes++; },
+    }) },
+  }).default;
+  const render = () => { stateIndex = 0; refIndex = 0; return elements(Component()); };
+  render().find(node => node.props.id === "lead-section-note").props.onClick();
+  const editors = () => render().filter(node => node.type?.name === "LeadNoteText");
+  assert.deepEqual(editors().map(node => node.props.canEdit), [true, false, false]);
+  const editor = editors()[0];
+  assert.equal(editor.props.canEdit, true);
+  assert.equal(editor.props.hasImages, true);
+  await editor.props.onSave("Updated", "Original");
+  assert.deepEqual(writes, [{ url: `/api/leads/${lead.id}/actions`, options: { body: { action: "edit_note", noteId: "note-1", content: "Updated", originalContent: "Original" } } }]);
+  assert.equal(data.notes[0].content, "Updated");
+  assert.deepEqual(data.notes[0].images, [image]);
+  assert.equal(refreshes, 1);
+  data = { ...data, notes: [{ id: "new-note", content: "New", created_at: "2026-10-22T09:00:00Z", user_id: id }, ...data.notes] };
+  assert.deepEqual(editors().map(node => node.props.canEdit), [true, false, false, false], "only the newly added note can be edited");
+  data = { ...data, user: { ...user, permissions: ["leads.view"] } };
+  assert.ok(editors().every(node => !node.props.canEdit));
+});
+
+test("the Notes timeline preserves creation details and shows the latest recorded editor and time", async () => {
+  for (const [editor, editedAt] of [["First editor", "2026-12-03T11:00:00Z"], ["Latest editor", "2026-12-04T10:00:00Z"]]) {
+    const html = await renderPage("src\\app\\leads\\[id]\\page.tsx", {
+      states: [false, false, "", "", "", "", false, [], "", "", "note"],
+      overrides: { "@/lib/live-leads-client": { ...liveMock, useLiveLeadData: () => ({
+        data: { ...live, lead, notes: [
+          { id: "edited-note", content: "Updated note", created_at: "2026-12-01T10:00:00Z", user_id: id,
+            edited_at: editedAt, edited_by: "different-user", edited_by_name: editor },
+          { id: "legacy-note", content: "Legacy note", created_at: "2026-11-30T10:00:00Z", user_id: id },
+        ], activities: [], emails: [] }, loading: false, error: "", reload() {}, setError() {},
+      }) } },
+    });
+    assert.ok(html.includes('dateTime="2026-12-01T10:00:00Z"'));
+    assert.ok(html.includes(`dateTime="${editedAt}"`));
+    assert.match(html, new RegExp(`Last edited by ${editor}`));
+    assert.equal((html.match(/Last edited by/g) ?? []).length, 1, "do not invent edit metadata for older notes");
+  }
+});
+
+test("the Notes timeline shows resolved original authors absent from assignment profiles", async () => {
+  const html = await renderPage("src\\app\\leads\\[id]\\page.tsx", {
+    states: [false, false, "", "", "", "", false, [], "", "", "note"],
+    overrides: { "@/lib/live-leads-client": { ...liveMock, useLiveLeadData: () => ({
+      data: { ...live, lead, profiles: [], notes: [
+        { id: "note", content: "Saved note", created_at: lead.createdAt, user_id: "former-author",
+          author_name: "Original Author", edited_at: "2026-12-04T10:00:00Z", edited_by_name: "Latest Editor" },
+      ], activities: [], emails: [] }, loading: false, error: "", reload() {}, setError() {},
+    }) } },
+  });
+  assert.match(html, /class="timeline-title">Original Author</);
+  assert.match(html, /Last edited by Latest Editor/);
+  assert.doesNotMatch(html, /User name unavailable|Note author unavailable/);
+});
+
+test("the Notes timeline shows an edit button only on the latest note", async () => {
+  const notes = Array.from({ length: 30 }, (_, index) => ({
+    id: `note-${index}`, content: index ? `Older note ${index}` : "Latest note",
+    created_at: new Date(Date.UTC(2026, 9, 30 - index)).toISOString(), user_id: id,
+  }));
+  const html = await renderPage("src\\app\\leads\\[id]\\page.tsx", {
+    states: [false, false, "", "", "", "", false, [], "", "", "note"],
+    overrides: { "@/lib/live-leads-client": { ...liveMock, useLiveLeadData: () => ({
+      data: { ...live, lead, notes, activities: [], emails: [] }, loading: false, error: "", reload() {}, setError() {},
+    }) } },
+  });
+  assert.equal((html.match(/>Edit note<\/button>/g) ?? []).length, 1);
+  assert.ok(html.indexOf("Latest note") < html.indexOf(">Edit note</button>"));
+  assert.ok(html.indexOf(">Edit note</button>") < html.indexOf("Older note 1"));
+  assert.match(html, /Show older activity/);
 });
 
 test("note saves unlock after database confirmation without waiting for the timeline refresh", async () => {
