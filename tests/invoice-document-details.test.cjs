@@ -48,6 +48,20 @@ function invoice(code = "DMHCA", paid = false) {
   };
 }
 
+test("multi-course invoice lines retain the exact shared discount and tax totals", () => {
+  const record = { ...invoice(), subtotal: 100, discount_amount: 10, tax_amount: 16.2, total: 106.2,
+    invoice_items: [{ description: "Course B", quantity: 1, unit_price: 66.67, amount: 66.67, line_position: 2 },
+      { description: "Course A", quantity: 1, unit_price: 33.33, amount: 33.33, line_position: 1 }] };
+  const { items } = invoicePresentation(record);
+  assert.deepEqual(items.map(item => item.description), ["Course A", "Course B"]);
+  assert.equal(Math.round(items.reduce((sum, item) => sum + item.discount, 0) * 100), 1000);
+  assert.equal(Math.round(items.reduce((sum, item) => sum + item.tax, 0) * 100), 1620);
+  assert.equal(Math.round(items.reduce((sum, item) => sum + item.total, 0) * 100), 10620);
+  const html = buildInvoiceHtml(record);
+  assert.match(html, /Course A/);
+  assert.match(html, /Course B/);
+});
+
 test("installment balances subtract only confirmed payments and never deduct a paid installment twice", () => {
   const summary = installmentPaymentSummary(100000, family[1], family);
   assert.deepEqual([summary.courseTotal, summary.paidToDate, summary.outstanding, summary.balanceAfterPayment], [100000, 30000, 70000, 50000]);

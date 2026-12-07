@@ -30,7 +30,10 @@ export function invoicePresentation(invoice: InvoiceDocumentRecord) {
     ? [{ label: "CGST (9%)", amount: cgstCents / 100 }, { label: "SGST (9%)", amount: (taxCents - cgstCents) / 100 }]
     : [{ label: "Tax", amount: taxCents / 100 }];
   let allocatedBase = 0, allocatedDiscount = 0, allocatedTax = 0;
-  const items = (invoice.invoice_items ?? []).map((item, index, rows) => {
+  const invoiceItems = invoice.invoice_items ?? [];
+  const orderedItems = invoiceItems.every(item => item.line_position != null)
+    ? [...invoiceItems].sort((a, b) => a.line_position! - b.line_position!) : invoiceItems;
+  const items = orderedItems.map((item, index, rows) => {
     allocatedBase += Math.round(Number(item.amount) * 100);
     const discount = (index === rows.length - 1 ? discountCents : subtotalCents > 0 ? Math.round(discountCents * allocatedBase / subtotalCents) : 0) - allocatedDiscount;
     const tax = (index === rows.length - 1 ? taxCents : subtotalCents > 0 ? Math.round(taxCents * allocatedBase / subtotalCents) : 0) - allocatedTax;

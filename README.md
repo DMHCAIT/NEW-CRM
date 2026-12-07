@@ -794,6 +794,14 @@ Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD` and
 `SMTP_FROM` for the first login; afterwards Admin/Super Admin can manage these in
 **Integrations > SMTP**. The sender must be authorized by your provider. Use port 465
 with `SMTP_SECURE=true`, or port 587/2525 with `SMTP_SECURE=false` for STARTTLS.
+For Gmail app passwords, enter the 16 characters without the spaces shown when
+Google displays them. Saved SMTP integration settings override the environment
+variables, even when local and production use the same database. After changing
+environment variables, restart the local server or redeploy production.
+If Gmail returns `534` with `WebLoginRequired`, sign in to the SMTP sender's
+Google account in a browser and complete any security verification, then retry.
+If it still fails, check the account's app-password and Workspace security
+policies and update the active saved SMTP credentials through an administrator.
 Only public SMTP hostnames are supported; private/loopback destinations are
 rejected, DNS is resolved and pinned, and STARTTLS is always required on
 non-implicit-TLS connections. Configure SPF,
@@ -1470,22 +1478,33 @@ role and `invoices.approve`; granting that permission to another role does not a
 discount decisions. API and database policies enforce this restriction.
 External-financing verification retains `invoices.approve` for Admin/Super Admin
 and Accounts.
+
+New invoices can include up to 20 courses, with one shared discount percentage
+and a combined installment balance. An existing installment enrollment cannot
+be merged into a new combined enrollment; continue it separately. The local
+`202612070001_multi_course_invoices.sql` migration is required before saving
+multi-course invoices. Existing invoices keep their original workflow and prices.
+
 Apply `202611160001_super_admin_invoice_discounts.sql` with `npm run db:migrate`
 before running this workflow. Invoices
 support one-shot, installment, EMI and loan modes. Discounts use a percentage and
 mandatory reason; discounted invoices await approval, while un-discounted
 invoices issue immediately and automatically create a Razorpay Payment Link for
 INR and USD (full payment/installments). The lead is the
-recipient; the invoice creator, current assigned lead owner and `sales@dmhca.in` are copied,
-deduplicated case-insensitively. A valid lead email, billing address and active
+recipient; eligible invoice creators and current lead owners are copied. The
+owner's active, non-deleted direct reports and `accounts@dmhca.in` are BCC'd
+on invoices and payment receipts. `sales@dmhca.in` is excluded from copies, but
+may remain the lead's primary address. Addresses are deduplicated
+case-insensitively across recipient fields, with BCC taking precedence over CC.
+All active direct reports need valid email addresses; otherwise delivery fails
+with an actionable error. A valid lead email, billing address and active
 assigned owner with an email are required. Discounted invoices are delivered
 only after Super Admin or Accounts approval. **Save & request approval** saves the pending
 request in the approvers' **Invoices > Awaiting approval** register. Approval
 requests are checked every 15 seconds while that register is visible, even when
 its invoice list was previously empty. Approval
 sends eligible invoices automatically; future installments keep their scheduled
-invoice dates. No team-lead email copy is required. Payment receipt recipients
-remain unchanged.
+invoice dates.
 Apply `202611050001_invoice_installment_workflow.sql` with `npm run db:migrate`
 before running this workflow. The full catalog price, course discount and course
 tax are calculated once for the enrollment. Enter the **tax-inclusive amount

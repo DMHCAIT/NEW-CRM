@@ -20,7 +20,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     return NextResponse.json({
       sender: { name: profile.full_name, phone: profile.phone ?? "", signatureHtml: sanitizeSignature(profile.email_signature_html) },
       invoices: (invoiceResult.data ?? []).map(row => ({
-        id: row.id, invoiceNo: row.invoice_no, course: row.invoice_items?.[0]?.description ?? lead.course,
+        id: row.id, invoiceNo: row.invoice_no, course: row.invoice_items?.map(item => item.description).join(", ") || lead.course,
         amount: Number(row.total), currency: row.currency, dueDate: row.due_date, status: row.status,
       })),
       canViewInvoices: user.permissions.includes("invoices.view"),

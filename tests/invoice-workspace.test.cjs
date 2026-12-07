@@ -82,6 +82,20 @@ function fixture({ denied = false, profileError = false, originAllowed = true, i
   return { calls, route: load("src\\app\\api\\invoices\\route.ts", mocks), detail: load("src\\app\\api\\invoices\\[id]\\route.ts", mocks),
     status: load("src\\app\\api\\invoices\\[id]\\status\\route.ts", mocks) };
 }
+test("multi-course creation fails closed when its database migration is missing", async () => {
+  const { route, calls } = fixture({
+    invoiceSchema: z.object({ lead_id: z.string().uuid(), course_ids: z.array(z.string()) }),
+    rpcError: { code: "PGRST202", message: "function unavailable" },
+  });
+  const result = await route.POST(new Request("https://crm.example/api/invoices", {
+    method: "POST", headers: { origin: "https://crm.example", "Content-Type": "application/json" },
+    body: JSON.stringify({ lead_id: leadId, course_ids: ["course-1", "course-2"] }),
+  }));
+  assert.equal(result.status, 503);
+  assert.match(result.error, /migration/);
+  assert.ok(!calls.some(call => call[0] === "rpc" && call[1] === "operational_create_invoice"));
+});
+
 test("lightweight invoice status uses the signed-in RLS client and exposes only status and paid date", async () => {
   const { status, calls } = fixture({ singleInvoice: { status: "paid", paid_at: "2026-11-09T10:00:00Z", billing_email: "private@example.com" } });
   const result = await status.GET(new Request("https://crm.example/status"), { params: Promise.resolve({ id: leadId }) });
@@ -156,6 +170,15 @@ test("installment balances subtract only paid invoices and expose blockers plus 
   assert.equal(result.data.installmentParents[0].next_installment,3);
   assert.equal(result.data.installmentParents[0].available_balance,125);
   assert.equal(result.data.installmentParents[0].enrollment_subtotal,300);
+});
+test("combined installment parents expose the complete frozen course selection", async () => {
+  const courses = [{ id: "one", name: "Course one", price: 100 }, { id: "two", name: "Course two", price: 200 }];
+  const root = { id: "root", invoice_no: "INV-ROOT", lead_id: leadId, course_id: "one", company_code: "DMHCA",
+    multi_course_snapshot: courses, payment_type: "installments", parent_invoice_id: null, status: "sent", currency: "INR",
+    total: 100, course_total: 354, enrollment_subtotal: 300, enrollment_discount: 0, enrollment_tax: 54, enrollment_tax_percent: 18, discount_percent: 0 };
+  const result = await fixture({ invoiceRows: [root] }).route.GET(new Request("https://crm.example/api/invoices"));
+  assert.deepEqual(result.data.installmentParents[0].multi_course_snapshot, courses);
+  assert.equal(result.data.installmentParents[0].course_name, "Course one, Course two");
 });
 test("invalid, empty or hidden lead filters never fall back to the global register", async () => {
   for (const suffix of ["", "not-a-uuid", leadId]) {

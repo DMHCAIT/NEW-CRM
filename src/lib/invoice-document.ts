@@ -6,7 +6,7 @@ import type { InstallmentPaymentSummary } from "@/lib/invoice-payment-summary";
 
 export type InvoiceDocumentRecord = {
   invoice_no: string; status: string; lead_id: string; created_at: string; invoice_date?: string | null; due_date: string | null;
-  invoice_items?: { description: string; quantity: number | string; unit_price: number | string; amount: number | string }[];
+  invoice_items?: { description: string; quantity: number | string; unit_price: number | string; amount: number | string; line_position?: number | null }[];
   subtotal: number | string; currency: string; discount_amount: number | string; discount_reason: string | null;
   tax_amount: number | string; total: number | string; notes: string | null; payment_type?: string;
   course_total?: number | string | null; installment_number?: number | null; payment_expires_at?: string | null;

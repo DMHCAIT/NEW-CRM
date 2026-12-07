@@ -22,6 +22,7 @@ export type InstallmentParent = {
   tax_review_required?: boolean;
   available_balance?: number; already_paid?: number; approval_pending?: boolean;
   course_name?: string;
+  multi_course_snapshot?: { id: string; name: string; price: number }[] | null;
   installments?: { id: string; invoice_no: string; number: number; amount: number; invoice_date?: string; due_date: string | null; status: string }[];
 };
 type Billing = {
@@ -63,6 +64,7 @@ export function InvoiceCreateForm({ leadId, leads, parents, busy, onSubmit, onCl
   const [invoiceDate, setInvoiceDate] = useState(invoiceDateToday);
   const [extraInstallments, setExtraInstallments] = useState<{ amount: string; invoice_date: string }[]>([]);
   const [detailEdits, setDetailEdits] = useState<{ context: string; values: Partial<InvoiceDocumentDetails> }>({ context: "", values: {} });
+  const [extraCourseIds, setExtraCourseIds] = useState<string[]>(enrollment?.multi_course_snapshot?.slice(1).map(item => item.id) ?? []);
   const requestId = useRef("");
   const requestSignature = useRef("");
   useEffect(() => {
@@ -75,11 +77,16 @@ export function InvoiceCreateForm({ leadId, leads, parents, busy, onSubmit, onCl
   }, [billTo, reload]);
 
   const isInstallment = paymentType === "installments";
+  const selectedCourseIds = courseId ? [courseId, ...extraCourseIds] : [];
+  const sameCourses = (ids: string[], other: string[]) => ids.length === other.length && ids.every(id => other.includes(id));
   const eligibleParents = parents.filter(item => item.lead_id === billTo && (
-    (item.course_id === courseId && item.company_code === company && item.currency === currency)
+    (item.company_code === company && item.currency === currency && (
+      item.multi_course_snapshot
+        ? sameCourses(item.multi_course_snapshot.map(course => course.id), selectedCourseIds)
+        : selectedCourseIds.length === 1 && item.course_id === courseId))
     || (!item.course_id && company === "DMHCA" && currency === "INR")));
   const selectedParent = isInstallment ? eligibleParents.find(item => item.id === parentId)
-    ?? eligibleParents.find(item => item.course_id === courseId && Boolean(courseId)) : undefined;
+    ?? eligibleParents.find(item => Boolean(courseId) && Boolean(item.course_id)) : undefined;
   const effectiveParentId = selectedParent?.id ?? "";
   const detailContext = `${billTo}:${effectiveParentId}`;
   const documentDetails: Partial<InvoiceDocumentDetails> = {
@@ -91,9 +98,12 @@ export function InvoiceCreateForm({ leadId, leads, parents, busy, onSubmit, onCl
   });
   const legacyParent = selectedParent && !selectedParent.course_id ? selectedParent : null;
   const course = catalog.data?.courses.find(item => item.id === courseId);
+  const selectedCourses = selectedCourseIds.map(id => catalog.data?.courses.find(item => item.id === id));
   const issuer = selectedParent?.company_snapshot ?? catalog.data?.companies.find(item => item.code === "DMHCA");
   const brand = issuer ? invoiceBranding(issuer) : null;
-  const catalogPrice = coursePrice(course, company, currency);
+  const catalogPrices = selectedCourses.map(item => coursePrice(item, company, currency));
+  const catalogPrice = catalogPrices.length && catalogPrices.every(value => value !== null)
+    ? round(catalogPrices.reduce<number>((sum, value) => sum + (value ?? 0), 0)) : null;
   const standardPrice = Number(selectedParent?.enrollment_subtotal ?? catalogPrice ?? 0);
   const price = standardPrice;
   const discountPercent = selectedParent?.discount_percent ?? (Number(discount) || 0);
@@ -112,15 +122,40 @@ export function InvoiceCreateForm({ leadId, leads, parents, busy, onSubmit, onCl
   const leavesUnpayableBalance = isInstallment && round(balance - currentDue) > 0 && round(balance - currentDue) < 1;
   const format = (value: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency }).format(value);
   const courseOptions = (catalog.data?.courses ?? [])
-    .filter(item => item.is_active || (isInstallment && parents.some(parent => parent.course_id === item.id && parent.lead_id === billTo)))
+    .filter(item => item.is_active || (isInstallment && parents.some(parent => parent.lead_id === billTo &&
+      (parent.course_id === item.id || parent.multi_course_snapshot?.some(course => course.id === item.id)))))
     .map(item => ({ value: item.id, label: item.is_active ? item.name : `${item.name} — existing enrollments only` }));
   function resetParent() { setParentId(""); setAmount(""); setExtraInstallments([]); requestId.current = ""; }
   const canSubmit = !busy && !catalog.loading && Boolean(billing) && billing?.lead.id === billTo && Boolean(billing?.lead.email)
-    && (Boolean(legacyParent) || Boolean(course && (course.is_active || selectedParent))) && Boolean(issuer?.address) && Boolean(address.trim())
+    && (Boolean(legacyParent) || (selectedCourseIds.length > 0 && selectedCourseIds.length <= 20
+      && selectedCourses.every(item => item && (item.is_active || selectedParent)) && (Boolean(selectedParent) || catalogPrice !== null)))
+    && Boolean(issuer?.address) && Boolean(address.trim())
     && standardPrice > 0 && currentDue >= 1 && currentDue <= balance && !selectedParent?.tax_review_required && !leavesUnpayableBalance && !invalidSchedule;
   const previewDue = isInstallment ? Number(amount) || 0 : total;
   const previewSubtotal = isInstallment ? round(total > 0 ? price * previewDue / total : 0) : price;
   const previewDiscount = isInstallment ? round(total > 0 ? discountAmount * previewDue / total : 0) : discountAmount;
+  const courseLines = selectedParent?.multi_course_snapshot ?? selectedCourses.map((item, index) => ({
+    id: selectedCourseIds[index], name: item?.name ?? "Unavailable course", price: catalogPrices[index] ?? 0,
+  })).sort((a, b) => a.id.localeCompare(b.id));
+  const displayLines = courseLines.length ? courseLines : [{ id: "", name: legacyParent?.course_name ?? "", price }];
+  let baseAllocated = 0, discountAllocated = 0, taxAllocated = 0;
+  const lineValues = displayLines.map((item, index) => {
+    const linePrice = selectedParent && displayLines.length === 1 ? price : Number(item.price);
+    baseAllocated += linePrice;
+    const lineDiscount = round((index === displayLines.length - 1 ? discountAmount : price ? discountAmount * baseAllocated / price : 0) - discountAllocated);
+    const lineTax = round((index === displayLines.length - 1 ? taxAmount : price ? taxAmount * baseAllocated / price : 0) - taxAllocated);
+    discountAllocated = round(discountAllocated + lineDiscount);
+    taxAllocated = round(taxAllocated + lineTax);
+    return { ...item, price: linePrice, discount: lineDiscount, tax: lineTax, total: round(linePrice - lineDiscount + lineTax) };
+  });
+  let previewAllocated = 0, previewBase = 0;
+  const previewItems = lineValues.map((line, index) => {
+    previewBase += line.price;
+    const cumulative = index === lineValues.length - 1 ? previewSubtotal : price ? round(previewSubtotal * previewBase / price) : 0;
+    const lineAmount = round(cumulative - previewAllocated);
+    previewAllocated = cumulative;
+    return { description: line.name || "Historical enrollment", quantity: 1, unit_price: lineAmount, amount: lineAmount, line_position: index + 1 };
+  });
 
   return <section className="panel invoice-editor zf-invoice"><div className="zf-editor-heading"><div className="zf-brand-heading">{brand && <Image src={brand.logo} alt={`${brand.code} logo`} width={60} height={60} unoptimized />}<div><p className="invoice-eyebrow">{issuer?.legal_name ?? "BILLING WORKSPACE"}</p><h2 className="zf-title">{enrollment ? "Add course installments" : "New Proforma Invoice"}</h2><p>Save in CRM. Send to your lead and owner. Track approval and payment in one place.</p></div></div><span className="invoice-status is-sent">4-day payment terms</span></div>
     <ol className="zf-process" aria-label="Invoice process"><li><b>1</b> Invoice details</li><li><b>2</b> Pricing &amp; approval</li><li><b>3</b> Delivery &amp; payment</li></ol>
@@ -129,7 +164,8 @@ export function InvoiceCreateForm({ leadId, leads, parents, busy, onSubmit, onCl
     <form className="operational-form invoice-form" onSubmit={async event => {
       event.preventDefault();
       const values = formValues(event.currentTarget);
-      const payload = { ...values, parent_invoice_id: effectiveParentId, discount_percent: discountPercent,
+      const payload = { ...values, course_id: courseId, ...(selectedCourseIds.length > 1 ? { course_ids: selectedCourseIds } : {}),
+        parent_invoice_id: effectiveParentId, discount_percent: discountPercent,
         document_details: {
           student_id: documentDetails.student_id ?? "", billing_phone: values.detail_billing_phone ?? "",
           place_of_supply: documentDetails.place_of_supply ?? "", course_details: documentDetails.course_details ?? "",
@@ -146,6 +182,7 @@ export function InvoiceCreateForm({ leadId, leads, parents, busy, onSubmit, onCl
     }}><fieldset className="zf-body" disabled={busy || catalog.loading}>
       <input type="hidden" name="tax_amount" value={fixed(taxAmount)} />
       <input type="hidden" name="payment_type" value={paymentType} />
+      <input type="hidden" name="course_id" value={courseId} />
 
       <h3 className="zf-section">Proforma Invoice Details</h3>
       <div className="zf-grid">
@@ -169,20 +206,22 @@ export function InvoiceCreateForm({ leadId, leads, parents, busy, onSubmit, onCl
       </div>
 
       <h3 className="zf-section">Payment Details</h3>
-      {course && !selectedParent && catalogPrice === null && <p role="alert" className="zf-alert">Set this course&apos;s {company} {currency} price in Courses before issuing an invoice.</p>}
+      {selectedCourseIds.length > 0 && !selectedParent && catalogPrice === null && <p role="alert" className="zf-alert">Set every selected course&apos;s {company} {currency} price in Courses before issuing an invoice.</p>}
+      {selectedCourseIds.length > 20 && <p role="alert" className="zf-alert">Select no more than 20 courses per invoice.</p>}
       <h4 className="zf-subsection">Course<span className="zf-req"> *</span></h4>
       <div className="zf-table-wrap"><table className="zf-table">
         <thead><tr><th>Course</th><th>Price</th><th>Discount %</th><th>Discount</th><th>Tax %</th><th>Tax Amount</th><th>Total</th></tr></thead>
-        <tbody><tr>
-          <td className="zf-course-cell"><SearchableDropdown name="course_id" required={!legacyParent} disabled={Boolean(legacyParent)} placeholder={legacyParent ? "Historical enrollment" : "-Select-"} ariaLabel="Invoice course" value={courseId} onChange={value => { setCourseId(value); resetParent(); }} options={courseOptions} /></td>
-          <td><input className="zf-input" readOnly value={fixed(price)} aria-label="Price" /></td>
-          <td><span className="zf-suffix"><input className="zf-input" name="discount_percent" type="number" min={0} max={100} step="0.01" required readOnly={Boolean(selectedParent)} value={discountPercent} onChange={event => setDiscount(event.target.value)} aria-label="Discount %" /><b>%</b></span></td>
-          <td><input className="zf-input" readOnly value={fixed(discountAmount)} aria-label="Discount" /></td>
-          <td><span className="zf-suffix"><input className="zf-input" name="tax_percent" type="number" readOnly value={effectiveTaxPercent} aria-label="Tax %" /><b>%</b></span></td>
-          <td><input className="zf-input" readOnly value={fixed(taxAmount)} aria-label="Tax Amount" /></td>
-          <td><input className="zf-input" readOnly value={fixed(total)} aria-label="Line Total" /></td>
-        </tr></tbody>
+        <tbody>{lineValues.map((line, index) => <tr key={line.id || "empty"}>
+          <td className="zf-course-cell">{index === 0 ? <SearchableDropdown multiple required={!legacyParent} disabled={Boolean(legacyParent) || Boolean(enrollment?.multi_course_snapshot)} placeholder={legacyParent ? "Historical enrollment" : "-Select-"} ariaLabel="Invoice course" value={selectedCourseIds} onChange={values => { setCourseId(values[0] ?? ""); setExtraCourseIds(values.slice(1)); resetParent(); }} options={courseOptions} /> : line.name}</td>
+          <td><input className="zf-input" readOnly value={fixed(line.price)} aria-label={index === 0 ? "Price" : `Price ${index + 1}`} /></td>
+          <td><span className="zf-suffix"><input className="zf-input" name={index === 0 ? "discount_percent" : undefined} type="number" min={0} max={100} step="0.01" required={index === 0} readOnly={index > 0 || Boolean(selectedParent)} value={discountPercent} onChange={event => setDiscount(event.target.value)} aria-label={index === 0 ? "Discount %" : `Discount % ${index + 1}`} /><b>%</b></span></td>
+          <td><input className="zf-input" readOnly value={fixed(line.discount)} aria-label={index === 0 ? "Discount" : `Discount ${index + 1}`} /></td>
+          <td><span className="zf-suffix"><input className="zf-input" type="number" readOnly value={effectiveTaxPercent} aria-label={index === 0 ? "Tax %" : `Tax % ${index + 1}`} /><b>%</b></span></td>
+          <td><input className="zf-input" readOnly value={fixed(line.tax)} aria-label={index === 0 ? "Tax Amount" : `Tax Amount ${index + 1}`} /></td>
+          <td><input className="zf-input" readOnly value={fixed(line.total)} aria-label={index === 0 ? "Line Total" : `Line Total ${index + 1}`} /></td>
+        </tr>)}</tbody>
       </table></div>
+      {selectedCourseIds.length > 1 && <p className="zf-hint">The same discount percentage applies to all selected courses.</p>}
       {!catalog.loading && !catalog.data?.courses.some(item => item.is_active) && <p className="zf-hint">No active courses. Ask an administrator to add course prices in <a href="/courses">Courses</a>.</p>}
       {course && <p className="zf-hint">{selectedParent ? "Original enrollment total" : "Standard course fee"}: <strong>{format(standardPrice)}</strong></p>}
       <p className="zf-policy-note">Tax is set automatically: INR 18% GST / USD 0%. {selectedParent && selectedParent.tax_percent !== invoiceTaxPercent(currency) && !selectedParent.tax_review_required ? "This historical enrollment retains its previously paid tax agreement." : "Tax cannot be edited."} {isInstallment ? "Each payment window starts at 9:00 AM India time on its invoice date and closes four days later." : "Payment links close 96 hours after invoice creation; approval does not extend the deadline."}</p>
@@ -199,7 +238,7 @@ export function InvoiceCreateForm({ leadId, leads, parents, busy, onSubmit, onCl
         <Field label="Is Loan Payment" required><select className="zf-input" value={paymentType === "loan" ? "yes" : "no"} aria-label="Is Loan Payment" onChange={event => { setPaymentType(event.target.value === "yes" ? "loan" : "one_shot"); resetParent(); }}><option value="no">No</option><option value="yes">Yes</option></select></Field>
         {paymentType !== "loan" ? <Field label="Payment Type" required><select className="zf-input" value={paymentType} aria-label="Payment Type" onChange={event => { setPaymentType(event.target.value); resetParent(); }}><option value="one_shot">Full payment</option><option value="installments">Installment</option><option value="emi">EMI — externally financed</option></select></Field> : <span />}
         {isInstallment && <>
-          <Field label="Course enrollment"><select className="zf-input" name="parent_invoice_id" value={effectiveParentId} onChange={event => { setParentId(event.target.value); if (!parents.find(item => item.id === event.target.value)?.course_id) setCourseId(""); setAmount(""); setExtraInstallments([]); requestId.current = ""; }}><option value="">{selectedParent ? "Continue the selected course enrollment" : "First installment / new course enrollment"}</option>{eligibleParents.map(item => <option key={item.id} value={item.id}>{item.course_name ?? item.invoice_no} — {format(item.balance)} remaining{!item.course_id ? " — historical DMHCA enrollment" : ""}</option>)}</select></Field>
+          <Field label="Course enrollment"><select className="zf-input" name="parent_invoice_id" value={effectiveParentId} onChange={event => { setParentId(event.target.value); if (!parents.find(item => item.id === event.target.value)?.course_id) { setCourseId(""); setExtraCourseIds([]); } setAmount(""); setExtraInstallments([]); requestId.current = ""; }}><option value="">{selectedParent ? "Continue the selected course enrollment" : "First installment / new course enrollment"}</option>{eligibleParents.map(item => <option key={item.id} value={item.id}>{item.course_name ?? item.invoice_no} — {format(item.balance)} remaining{!item.course_id ? " — historical DMHCA enrollment" : ""}</option>)}</select></Field>
         </>}
       </div>
       {isInstallment && <><section className="zf-installment-plan" aria-label="Installment schedule">
@@ -245,13 +284,13 @@ export function InvoiceCreateForm({ leadId, leads, parents, busy, onSubmit, onCl
               ...installmentRows.map((row, index) => ({ number: (selectedParent?.next_installment ?? 1) + index, amount: Number(row.amount) || 0, dueDate: row.invoice_date ? scheduledDueDate(row.invoice_date) : null, status: hasDiscount || selectedParent?.approval_pending ? "pending_approval" : "scheduled", current: index === 0 })),
             ],
           } : undefined,
-          invoice_items: [{ description: course?.name ?? legacyParent?.course_name ?? "Historical enrollment", quantity: 1, unit_price: previewSubtotal, amount: previewSubtotal }],
+          invoice_items: previewItems,
           subtotal: previewSubtotal, discount_amount: previewDiscount, discount_reason: null,
           tax_amount: round(previewDue - previewSubtotal + previewDiscount), total: previewDue, currency, notes: null,
           payment_type: paymentType, course_total: total, installment_number: isInstallment ? selectedParent?.next_installment ?? 1 : null,
         }) }} /></details>}
 
-    </fieldset><div className="invoice-form-footer zf-footer"><p>{hasDiscount ? "Save & request approval adds this request to the Accounts and Super Admin Invoices page. After approval, the invoice is emailed to the lead, with the owner, creator and sales@dmhca.in copied and the reportee plus accounts@dmhca.in BCC'd; future installments wait for their invoice dates." : isInstallment ? "Today's installments are emailed on Save with a Pay Now button, with the creator, assigned owner and sales@dmhca.in copied; the reportee and accounts@dmhca.in are BCC'd. Future dates remain scheduled." : "Automatically emailed to the lead, with the creator, assigned owner and sales@dmhca.in copied; the reportee and accounts@dmhca.in are BCC'd."}</p>
+    </fieldset><div className="invoice-form-footer zf-footer"><p>{hasDiscount ? "Save & request approval adds this request to the Accounts and Super Admin Invoices page. After approval, the invoice is emailed to the lead; future installments wait for their invoice dates." : isInstallment ? "Today's installments are emailed on Save with a Pay Now button. Future dates remain scheduled." : "Automatically emailed to the lead."} Eligible owner and creator are copied; active direct reports and accounts@dmhca.in are BCC&apos;d. Sales is excluded from copies.</p>
       <button type="button" className="button button-secondary" disabled={busy} onClick={onClose}>Cancel</button>
       <button className="button button-primary" disabled={!canSubmit}>{busy ? "Saving..." : hasDiscount || selectedParent?.approval_pending ? "Save & request approval" : isInstallment ? "Save installment plan" : "Save & send invoice"}</button>
     </div></form>

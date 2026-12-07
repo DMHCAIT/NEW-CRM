@@ -66,6 +66,7 @@ export async function GET(request: Request) {
             available_balance: Math.max(0, Math.round((total - reserved + Number.EPSILON) * 100) / 100),
             already_paid: paid,
             lead_id: root.lead_id, course_id: root.course_id, company_code: root.company_code,
+            multi_course_snapshot: root.multi_course_snapshot ?? null,
             enrollment_subtotal: Number(root.enrollment_subtotal ?? total),
             enrollment_discount: Number(root.enrollment_discount ?? 0),
             enrollment_tax: Number(root.enrollment_tax ?? 0),
@@ -75,7 +76,7 @@ export async function GET(request: Request) {
             pending: rows.some(row => row.status === "sent" || row.status === "pending_approval"),
             approval_pending: root.status === "pending_approval",
             tax_review_required: root.tax_review_required,
-            course_name: root.invoice_items?.[0]?.description ?? "Historical course",
+            course_name: root.multi_course_snapshot?.map((course: { name: string }) => course.name).join(", ") ?? root.invoice_items?.[0]?.description ?? "Historical course",
             installments: [...rows].sort((a, b) => Number(a.installment_number ?? 0) - Number(b.installment_number ?? 0) || a.created_at?.localeCompare(b.created_at ?? "") || a.id.localeCompare(b.id))
               .map((row, index) => ({
                 id: row.id, invoice_no: row.invoice_no, number: row.installment_number ?? index + 1,
@@ -107,6 +108,12 @@ export async function POST(request: Request) {
     const { supabase, user } = await requireUser("invoices.create");
     const input = parseInput(invoiceInput, await readJson(request));
     await accessibleLead(supabase, input.lead_id);
+    if (input.course_ids) {
+      const { data: ready, error: readinessError } = await supabase.rpc("invoice_multi_course_ready");
+      if (readinessError?.code === "PGRST202" || (!readinessError && ready !== true))
+        throw new HttpError(503, "Multi-course invoices are not available until the database migration is applied.");
+      databaseError(readinessError);
+    }
     if (input.payment_type === "installments") {
       const { data: ids, error: planError } = await supabase.rpc("operational_create_installment_plan", { p_input: input });
       if (planError?.code === "P0001") throw new HttpError(400, planError.message);
@@ -144,7 +151,7 @@ export async function POST(request: Request) {
     const message = invoice.status === "pending_approval"
       ? "Discount request submitted for Accounts or Super Admin approval."
       : delivery.sent
-        ? "Invoice saved in CRM; email accepted by SMTP for the lead, with the current lead owner, creator and sales@dmhca.in copied; the reportee and accounts@dmhca.in are BCC'd."
+        ? "Invoice saved in CRM; email accepted by SMTP for the lead, with eligible current lead owner and creator copied and active direct reports and accounts@dmhca.in BCC'd."
         : `Invoice issued, but automatic delivery failed: ${delivery.error ?? "check configuration and reconcile."}`;
     return NextResponse.json({ id: data, status: invoice.status, delivery, message, warning: delivery.error ? message : undefined }, { status: 201 });
   } catch (error) { return jsonError(error); }

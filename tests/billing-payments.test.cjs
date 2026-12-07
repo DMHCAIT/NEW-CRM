@@ -102,18 +102,25 @@ function deliveryFixture(currency="INR",paymentType="one_shot"){
     payment_expires_at:new Date(Date.now()+4*86400000).toISOString()};
   const calls=[],updates=[],emails=[];
   const family=[invoice];
-  let smtpFailure=false,saveFailure=false,pdfFailure=false,ownerEmail="owner@example.com",ownerError=null,stripeConfigured=true,reporteeEmail=null,profileLookupId=null;
+  let smtpFailure=false,saveFailure=false,pdfFailure=false,ownerEmail="owner@example.com",ownerError=null,stripeConfigured=true,reportees=[],reporteeError=null;
+  const reporteeRanges=[];
   const admin={from:table=>{
     assert.ok(["invoices","leads","profiles"].includes(table));
-    let update;
+    let update, filters={};
     const query={
-      update:values=>{update=values;return query;},eq:(key,value)=>{if(table==="profiles"&&key==="id")profileLookupId=value;return query;},is:()=>query,select:()=>query,
-      or:()=>query,order:()=>query,range:async(start,end)=>({data:family.slice(start,end+1),error:null}),
+      update:values=>{update=values;return query;},eq:(key,value)=>{filters[key]=value;return query;},is:(key,value)=>{filters[key]=value;return query;},select:()=>query,
+      or:()=>query,order:()=>query,range:async(start,end)=>{
+        if(table==="profiles"){
+          assert.equal(filters.reporting_to,"current-owner");assert.equal(filters.status,"active");assert.equal(filters.deleted_at,null);
+          reporteeRanges.push([start,end]);
+          return {data:reporteeError?null:reportees.filter(row=>row.reporting_to===filters.reporting_to&&row.status==="active"&&!row.deleted_at).slice(start,end+1),error:reporteeError};
+        }
+        return {data:family.slice(start,end+1),error:null};
+      },
       maybeSingle:async()=>{
         if(table==="leads")return {data:{id:"lead",name:"Lead",email:"live@example.com",assignee_id:"current-owner"},error:null};
         if(table==="profiles"){
-          if(profileLookupId==="reportee-id")return {data:{email:reporteeEmail},error:null};
-          return {data:{email:ownerEmail,reporting_to:reporteeEmail?"reportee-id":null},error:ownerError};
+          return {data:{email:ownerEmail},error:ownerError};
         }
         if(update){
           updates.push(update);
@@ -152,17 +159,18 @@ function deliveryFixture(currency="INR",paymentType="one_shot"){
       sendMail:async options=>{if(smtpFailure)throw new Error("SMTP delivery uncertain");emails.push(options);return "smtp-message";},
     },
   });
-  return {invoice,admin,calls,updates,emails,helpers,family,
+  return {invoice,admin,calls,updates,emails,helpers,family,reporteeRanges,
     send:()=>helpers.deliverInvoice(admin,invoice,{id:"lead",name:"Live Name",email:"live@example.com"},"creator@example.com"),
     failSmtp:()=>{smtpFailure=true;},failPersistence:()=>{saveFailure=true;},
-    failPdf:()=>{pdfFailure=true;},setOwnerEmail:value=>{ownerEmail=value;},setReporteeEmail:value=>{reporteeEmail=value;},failOwner:()=>{ownerError=new Error("Owner lookup failed");},
+    failPdf:()=>{pdfFailure=true;},setOwnerEmail:value=>{ownerEmail=value;},setReportees:value=>{reportees=value.map(row=>({reporting_to:"current-owner",...row}));},
+    failOwner:()=>{ownerError=new Error("Owner lookup failed");},failReportees:()=>{reporteeError=new Error("Reportee lookup failed");},
     disableStripe:()=>{stripeConfigured=false;},
   };
 }
 test("invoice delivery routes INR and USD to Razorpay and copies creator plus assigned owner",async()=>{
   for(const currency of ["INR","USD"]){
     const f=deliveryFixture(currency);
-    f.setReporteeEmail("manager@example.com");
+    f.setReportees([{email:"report@example.com",status:"active",deleted_at:null}]);
     await f.send();
     assert.equal(f.calls[0].provider,"razorpay");
     assert.equal(f.calls[0].input.currency,currency);
@@ -173,8 +181,8 @@ test("invoice delivery routes INR and USD to Razorpay and copies creator plus as
     assert.equal(f.calls.find(call=>call.pdf).viewUrl,"https://crm.example/invoice-status/random-public-status-token");
     assert.equal(f.emails[0].attachments[0].contentType,"application/pdf");
     assert.equal(f.emails[0].to,"saved@example.com");
-    assert.equal(f.emails[0].cc,"creator@example.com, owner@example.com, sales@dmhca.in");
-    assert.equal(f.emails[0].bcc,"manager@example.com, accounts@dmhca.in");
+    assert.equal(f.emails[0].cc,"creator@example.com, owner@example.com");
+    assert.equal(f.emails[0].bcc,"report@example.com, accounts@dmhca.in");
     assert.ok(f.emails[0].html.includes('href="https://rzp.io/i/test"'));
     assert.doesNotMatch(f.emails[0].html,/View complete invoice|Pay Now · View invoice/);
     assert.doesNotMatch(f.emails[0].html,/View invoice payment status/);
@@ -241,20 +249,61 @@ test("missing Stripe keys do not block either brand's INR or USD invoice or paid
 test("approval delivery copies the original creator rather than replacing them with the approving administrator",async()=>{
   const f=deliveryFixture();
   await f.helpers.deliverInvoice(f.admin,f.invoice,{id:"lead",name:"Live name",email:"live@example.com"},"approver@example.com");
-  assert.equal(f.emails[0].cc,"creator@example.com, owner@example.com, sales@dmhca.in");
+  assert.equal(f.emails[0].cc,"creator@example.com, owner@example.com");
 });
-test("invoice sales copies deduplicate against the lead owner and creator",async()=>{
+test("sales is excluded from copies even as owner, creator or reportee, but can be the customer",async()=>{
   const f=deliveryFixture();
   f.invoice.creator_email="Sales@DMHCA.in";
   f.setOwnerEmail("sales@dmhca.in");
+  f.setReportees([{email:"SALES@dmhca.in",status:"active",deleted_at:null}]);
   await f.send();
   assert.equal(f.emails[0].to,"saved@example.com");
-  assert.equal(f.emails[0].cc,"sales@dmhca.in");
+  assert.equal(f.emails[0].cc,undefined);
+  assert.equal(f.emails[0].bcc,"accounts@dmhca.in");
   const leadSales=deliveryFixture();
   leadSales.invoice.billing_email="Sales@DMHCA.in";
   await leadSales.send();
   assert.equal(leadSales.emails[0].to,"Sales@DMHCA.in");
   assert.equal(leadSales.emails[0].cc,"creator@example.com, owner@example.com");
+});
+test("invoices and receipts BCC all active direct reports and accounts without duplicate CCs",async()=>{
+  const f=deliveryFixture();
+  f.setReportees([
+    {email:"creator@example.com",status:"active",deleted_at:null},
+    {email:"REPORT@example.com",status:"active",deleted_at:null},
+    {email:"report@example.com",status:"active",deleted_at:null},
+    {email:"Accounts@DMHCA.in",status:"active",deleted_at:null},
+    {email:"inactive@example.com",status:"inactive",deleted_at:null},
+    {email:"deleted@example.com",status:"active",deleted_at:"2026-01-01"},
+    {email:"indirect@example.com",status:"active",deleted_at:null,reporting_to:"direct-report"},
+    {email:"saved@example.com",status:"active",deleted_at:null},
+  ]);
+  await f.send();
+  f.invoice.status="paid";
+  await f.helpers.sendPaymentReceipt(f.admin,invoiceId);
+  for(const mail of f.emails){
+    assert.equal(mail.cc,"owner@example.com");
+    assert.equal(mail.bcc,"creator@example.com, report@example.com, accounts@dmhca.in");
+  }
+});
+test("reportee lookup paginates and fails explicitly for missing emails or query errors",async()=>{
+  const f=deliveryFixture();
+  f.setReportees(Array.from({length:201},(_,i)=>({email:`report${i}@example.com`,status:"active",deleted_at:null})));
+  await f.send();
+  assert.deepEqual(f.reporteeRanges,[[0,199],[200,399]]);
+  assert.equal(f.emails[0].bcc.split(", ").length,202);
+  for(const mode of ["missing","query"]){
+    const invalid=deliveryFixture();
+    if(mode==="missing")invalid.setReportees([{email:"",status:"active",deleted_at:null}]);else invalid.failReportees();
+    await assert.rejects(invalid.send(),mode==="missing"?/valid email addresses for all active direct reports/:/Reportee lookup failed/);
+    assert.equal(invalid.emails.length,0);
+    assert.equal(invalid.calls.filter(call=>call.provider).length,0);
+  }
+  const receipt=deliveryFixture();
+  receipt.invoice.status="paid";
+  receipt.failReportees();
+  await assert.rejects(receipt.helpers.sendPaymentReceipt(receipt.admin,invoiceId),/Reportee lookup failed/);
+  assert.equal(receipt.emails.length,0);
 });
 test("invoice email uses the full branded document and embeds the correct logo for both companies",async()=>{
   for(const [code,primary,accent] of [["DMHCA","#1c1d4e","#c44754"],["IBMP","#1c1d4e","#c44754"]]){
@@ -287,7 +336,7 @@ test("delivery copies the current owner, not a stale invoice owner snapshot",asy
   f.invoice.owner_email="former-owner@example.com";
   f.setOwnerEmail("Current.Owner@example.com");
   await f.send();
-  assert.equal(f.emails[0].cc,"creator@example.com, current.owner@example.com, sales@dmhca.in");
+  assert.equal(f.emails[0].cc,"creator@example.com, current.owner@example.com");
   assert.doesNotMatch(f.emails[0].cc,/former-owner/);
 });
 test("missing or unreadable owner emails stop sending and save an actionable delivery error",async()=>{

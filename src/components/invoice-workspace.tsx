@@ -29,6 +29,7 @@ type Invoice = {
   tax_review_required?: boolean; pricing_review_note?: string | null;
   invoice_date?: string | null; scheduled_for?: string | null; delivery_error?: string | null;
   course_id?: string | null; company_code?: string | null; can_reconcile_payment?: boolean;
+  multi_course_snapshot?: { id: string; name: string; price: number }[] | null;
   invoice_items: { description: string; quantity: number; unit_price: number; amount: number }[];
   invoice_approvals: { id: string; requested_by: string; decided_by: string | null; decision: string; comment: string | null; created_at: string; decided_at: string | null }[];
 };
@@ -138,7 +139,10 @@ export function InvoiceWorkspace({ leadId, timelineOnly = false }: { leadId?: st
   const recordsById = new Map(records.map(invoice => [invoice.id, invoice]));
   const leadNames = new Map(data?.leads.map(lead => [lead.id, lead.name]));
   const profileNames = new Map(data?.profiles?.map(profile => [profile.id, profile.full_name]));
-  const courseName = (invoice: Invoice) => (recordsById.get(invoice.parent_invoice_id ?? invoice.id) ?? invoice).invoice_items[0]?.description ?? "Course unavailable";
+  const courseName = (invoice: Invoice) => {
+    const root = recordsById.get(invoice.parent_invoice_id ?? invoice.id) ?? invoice;
+    return root.multi_course_snapshot?.map(course => course.name).join(", ") || root.invoice_items[0]?.description || "Course unavailable";
+  };
   const invoiceCourseBalance = (invoice: Invoice) => {
     const root = recordsById.get(invoice.parent_invoice_id ?? invoice.id) ?? invoice;
     const parent = data?.installmentParents?.find(row => row.id === root.id);

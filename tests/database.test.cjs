@@ -75,6 +75,94 @@ before(async () => {
 
 after(async () => { if (db) await db.close(); });
 
+test("multi-course invoices price catalog lines and share discount approval", async () => {
+  const { rows } = await db.query("insert into public.courses(name,price_inr,price_usd) values($1,100,10),($2,200,20) returning id",
+    [`Combined A ${randomUUID()}`, `Combined B ${randomUUID()}`]);
+  const ids = rows.map(row => row.id);
+  const input = { ...invoiceDefaults, lead_id: leadId, course_ids: ids, discount_percent: 10,
+    discount_reason: "Enrollment discount", payment_type: "one_shot", due_date: "2030-01-01" };
+  const id = (await asUser(counselorId, counselorSession, tx => tx.query(
+    "select public.operational_create_invoice($1::jsonb) as id", [JSON.stringify(input)]))).rows[0].id;
+  const invoice = (await db.query("select subtotal,discount_amount,tax_amount,total,status,multi_course_snapshot from public.invoices where id=$1", [id])).rows[0];
+  assert.equal(Number(invoice.subtotal), 300);
+  assert.equal(Number(invoice.discount_amount), 30);
+  assert.equal(Number(invoice.tax_amount), 48.6);
+  assert.equal(Number(invoice.total), 318.6);
+  assert.equal(invoice.status, "pending_approval");
+  assert.equal(invoice.multi_course_snapshot.length, 2);
+  const items = (await db.query("select amount from public.invoice_items where invoice_id=$1", [id])).rows;
+  assert.equal(items.length, 2);
+  assert.equal(items.reduce((sum, item) => sum + Number(item.amount), 0), 300);
+  const forged = (await asUser(counselorId, counselorSession, tx => tx.query(
+    "select public.operational_create_invoice($1::jsonb) as id", [JSON.stringify({
+      ...invoiceDefaults, lead_id: leadId, course_id: ids[0], payment_type: "one_shot", due_date: "2030-01-01",
+      __multi_courses: [{ id: ids[0], name: "Forged", price: 1 }],
+    })]))).rows[0].id;
+  assert.equal(Number((await db.query("select subtotal from public.invoices where id=$1", [forged])).rows[0].subtotal), 100);
+  const review = (await asUser(counselorId, counselorSession, tx => tx.query(
+    "select public.operational_create_invoice($1::jsonb) as id",
+    [JSON.stringify({ ...input, discount_percent: 0, discount_reason: "" })]))).rows[0].id;
+  await db.query("update public.invoices set tax_review_required=true where id=$1", [review]);
+  await asUser(superId, superSession, tx => tx.query("select public.operational_review_invoice_tax($1)", [review]));
+  const reviewed = (await db.query(`select i.subtotal, count(it.id)::int as line_count, sum(it.amount) as line_total
+    from public.invoices i join public.invoice_items it on it.invoice_id=i.id where i.id=$1 group by i.id`, [review])).rows[0];
+  assert.equal(reviewed.line_count, 2);
+  assert.equal(Number(reviewed.line_total), Number(reviewed.subtotal));
+  await assert.rejects(asUser(counselorId, counselorSession, tx => tx.query(
+    "select public.operational_create_invoice($1::jsonb)", [JSON.stringify({ ...input, course_ids: [ids[0], ids[0]] })])), /more than once/);
+});
+
+test("combined installment plans retain course snapshots and block overlapping enrollments", async () => {
+  const { rows } = await db.query("insert into public.courses(name,price_inr,price_usd) values($1,100,10),($2,200,20),($3,50,5),($4,70,7) returning id",
+    [`Plan A ${randomUUID()}`, `Plan B ${randomUUID()}`, `Plan C ${randomUUID()}`, `Plan D ${randomUUID()}`]);
+  const courses = rows.map(row => row.id);
+  const input = { ...invoiceDefaults, lead_id: leadId, course_ids: courses.slice(0, 2), payment_type: "installments",
+    request_id: randomUUID(), installments: [{ amount: 100, invoice_date: scheduleToday() }, { amount: 100, invoice_date: scheduleToday() }] };
+  const ids = await savePlan(input);
+  const invoices = (await db.query("select id,subtotal,total,course_total,multi_course_snapshot from public.invoices where id=any($1::uuid[]) order by installment_number", [ids])).rows;
+  assert.equal(invoices.length, 2);
+  assert.equal(Number(invoices[0].course_total), 354);
+  assert.ok(invoices.every(row => row.multi_course_snapshot.length === 2));
+  for (const invoice of invoices) {
+    const items = (await db.query("select amount from public.invoice_items where invoice_id=$1", [invoice.id])).rows;
+    assert.equal(items.length, 2);
+    assert.equal(Math.round(items.reduce((sum, row) => sum + Number(row.amount), 0) * 100), Math.round(Number(invoice.subtotal) * 100));
+  }
+  assert.deepEqual(await savePlan(input), ids);
+  await assert.rejects(savePlan({ ...input, request_id: randomUUID(), course_ids: [courses[1], courses[2]] }), /already belongs/);
+  await assert.rejects(savePlan({ ...input, request_id: randomUUID(), course_ids: undefined, course_id: courses[1] }), /combined installment enrollment/);
+  await db.query("update public.courses set price_inr=999,is_active=false where id=$1", [courses[0]]);
+  const later = await savePlan({ ...input, request_id: randomUUID(), parent_invoice_id: ids[0],
+    installments: [{ amount: 154, invoice_date: scheduleToday() }] });
+  assert.equal(later.length, 1);
+  assert.equal(Number((await db.query("select course_total from public.invoices where id=$1", [later[0]])).rows[0].course_total), 354);
+  assert.equal((await db.query("select count(*)::int as count from public.invoice_items where invoice_id=$1", [later[0]])).rows[0].count, 2);
+  await assert.rejects(savePlan({ ...input, request_id: randomUUID(), parent_invoice_id: ids[0],
+    course_ids: [courses[0], courses[2]] }), /retain the original courses/);
+  const singleInput = { ...input, request_id: randomUUID(), course_ids: undefined, course_id: courses[2],
+    installments: [{ amount: 10, invoice_date: scheduleToday() }] };
+  await savePlan(singleInput);
+  await assert.rejects(savePlan({ ...input, request_id: randomUUID(), course_ids: [courses[2], courses[3]] }), /already belongs/);
+});
+
+test("combined discounted installments allocate the original totals through the final cent", async () => {
+  const { rows } = await db.query("insert into public.courses(name,price_inr,price_usd) values($1,33.33,10),($2,66.67,20) returning id",
+    [`Rounded A ${randomUUID()}`, `Rounded B ${randomUUID()}`]);
+  const input = { ...invoiceDefaults, lead_id: leadId, course_ids: rows.map(row => row.id), payment_type: "installments",
+    discount_percent: 10, discount_reason: "Discount", request_id: randomUUID(),
+    installments: [33, 33, 40.2].map(amount => ({ amount, invoice_date: scheduleToday() })) };
+  const ids = await savePlan(input);
+  const invoices = (await db.query("select id,subtotal,discount_amount,tax_amount,total,status from public.invoices where id=any($1::uuid[]) order by installment_number", [ids])).rows;
+  assert.equal(invoices[0].status, "pending_approval");
+  const sum = key => Math.round(invoices.reduce((total, row) => total + Number(row[key]), 0) * 100);
+  assert.equal(sum("subtotal"), 10000);
+  assert.equal(sum("discount_amount"), 1000);
+  assert.equal(sum("tax_amount"), 1620);
+  assert.equal(sum("total"), 10620);
+  await asUser(superId, superSession, tx => tx.query("select public.operational_decide_invoice($1,'approved','approved')", [ids[0]]));
+  assert.equal((await db.query("select status from public.invoices where id=$1", [ids[0]])).rows[0].status, "scheduled");
+});
+
 test("supplied course fee list seeds 144 unique active courses with exact DMHCA prices and unset IBMP fees", async () => {
   const sql = readFileSync(join(__dirname, "..", "supabase", "migrations", "202611110011_course_fee_catalog.sql"), "utf8");
   const expected = [...sql.matchAll(/\('((?:''|[^'])+)', (\d+(?:\.\d+)?), (\d+)\)/g)].map(match => ({

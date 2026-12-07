@@ -10,6 +10,7 @@ const calendarDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
 export const invoiceInput = z.object({
   lead_id: z.guid(),
   course_id: z.preprocess(value => value === "" ? undefined : value, z.guid().optional()),
+  course_ids: z.array(z.guid()).min(2).max(20).refine(ids => new Set(ids).size === ids.length, "Select each course only once.").optional(),
   company_code: z.enum(["DMHCA", "IBMP"]).optional(),
   currency: z.enum(["INR", "USD"]).default("INR"),
   billing_address: z.string().trim().max(2000).optional(),
@@ -43,11 +44,11 @@ export const invoiceInput = z.object({
   if (value.parent_invoice_id && value.payment_type !== "installments")
     ctx.addIssue({ code: "custom", message: "Only installment invoices can be linked to an original invoice.", path: ["payment_type"] });
   const total = value.quantity * value.unit_price * (1 - value.discount_percent / 100) + value.tax_amount;
-  if (!value.course_id && !value.parent_invoice_id && (value.payment_type === "one_shot" || value.payment_type === "installments") && total < 1)
+  if (!value.course_id && !value.course_ids && !value.parent_invoice_id && (value.payment_type === "one_shot" || value.payment_type === "installments") && total < 1)
     ctx.addIssue({ code: "custom", message: "Online payments require an invoice total of at least one currency unit.", path: ["unit_price"] });
-  if ((value.course_id || value.parent_invoice_id) && (!value.company_code || !value.billing_address))
+  if ((value.course_id || value.course_ids || value.parent_invoice_id) && (!value.company_code || !value.billing_address))
     ctx.addIssue({ code: "custom", message: "Choose an invoice company and enter the billing address.", path: ["billing_address"] });
-  if ((value.course_id || value.parent_invoice_id) && value.payment_type === "installments" && !value.installments && (!value.installment_amount || value.installment_amount < 1))
+  if ((value.course_id || value.course_ids || value.parent_invoice_id) && value.payment_type === "installments" && !value.installments && (!value.installment_amount || value.installment_amount < 1))
     ctx.addIssue({ code: "custom", message: "Enter the amount for this installment (at least one currency unit).", path: ["installment_amount"] });
   if (value.course_total !== undefined && total > value.course_total)
     ctx.addIssue({ code: "custom", message: "Installment cannot exceed the course total.", path: ["course_total"] });

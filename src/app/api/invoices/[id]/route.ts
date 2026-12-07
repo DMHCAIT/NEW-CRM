@@ -146,7 +146,7 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
       if (!issued || !lead) throw new HttpError(500, "Approved invoice could not be loaded for delivery.");
       try {
         const result = await deliverInvoice(admin, issued, lead, issued.creator_email);
-        return NextResponse.json({ message: "Invoice approved and saved in CRM; email accepted by SMTP for the lead, with the current lead owner, creator and sales@dmhca.in copied; the reportee and accounts@dmhca.in are BCC'd.", messageId: result.messageId });
+        return NextResponse.json({ message: "Invoice approved and saved in CRM; email accepted by SMTP for the lead, with eligible current lead owner and creator copied and active direct reports and accounts@dmhca.in BCC'd.", messageId: result.messageId });
       } catch (deliveryError) {
         const message = `Invoice approved, but automatic delivery failed: ${deliveryError instanceof Error ? deliveryError.message : "Delivery failed."}`;
         return NextResponse.json({ message, warning: message });

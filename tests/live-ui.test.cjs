@@ -1717,6 +1717,53 @@ test("invoice form scopes to the lead, previews percentage discounts and submits
   assert.equal(ui.states[0], false);
 });
 
+test("invoice form selects several courses and previews their shared discount and total", async () => {
+  const catalog = structuredClone(operations["/api/courses"]);
+  catalog.courses.push({ id: "course-2", name: "Second course", price_inr: 10000, price_usd: 100, price_ibmp_usd: 120, is_active: true });
+  let submitted;
+  const { InvoiceCreateForm } = load("src\\components\\invoice-create-form.tsx", {
+    react: hookStates([lead.id, { lead: { id: lead.id, email: lead.email } }, "", "Lead address",
+      "course-1", "DMHCA", "INR", "one_shot", "", "", "10", 0, "2030-01-01", [], { context: "", values: {} }, ["course-2"]]),
+    "@/app/integrations/operational-ui": { ...opMock, useOperationalData: () => operational(catalog),
+      formValues: () => ({ lead_id: lead.id, company_code: "DMHCA", currency: "INR", billing_address: "Lead address", discount_reason: "Discount" }) },
+  });
+  const nodes = elements(InvoiceCreateForm({ leadId: lead.id, leads: [lead], parents: [], busy: false,
+    onSubmit: async payload => { submitted = payload; return true; }, onClose() {} }));
+  const picker = nodes.find(node => node.props?.ariaLabel === "Invoice course");
+  assert.equal(picker.props.multiple, true);
+  assert.deepEqual(picker.props.value, ["course-1", "course-2"]);
+  assert.equal(nodes.find(node => node.props?.["aria-label"] === "Total Price").props.value, "35000.00");
+  assert.equal(nodes.find(node => node.props?.["aria-label"] === "Total Discount").props.value, "3500.00");
+  assert.equal(nodes.find(node => node.props?.["aria-label"] === "Total Amount").props.value, "37170.00");
+  await nodes.find(node => node.type === "form").props.onSubmit({ preventDefault() {}, currentTarget: {} });
+  assert.deepEqual(submitted.course_ids, ["course-1", "course-2"]);
+  assert.equal(submitted.discount_percent, 10);
+});
+
+test("continuing a combined enrollment keeps its original courses and prices", async () => {
+  const catalog = structuredClone(operations["/api/courses"]);
+  catalog.courses.push({ id: "course-2", name: "Second course", price_inr: 10000, price_usd: 100, price_ibmp_usd: 120, is_active: false });
+  const parent = { id: "root", lead_id: lead.id, course_id: "course-1", company_code: "DMHCA", currency: "INR",
+    multi_course_snapshot: [{ id: "course-1", name: "Clinical research", price: 100 }, { id: "course-2", name: "Second course", price: 200 }],
+    enrollment_subtotal: 300, enrollment_discount: 30, enrollment_tax: 48.6, tax_percent: 18, discount_percent: 10,
+    balance: 318.6, available_balance: 218.6, next_installment: 2, installments: [] };
+  let submitted;
+  const { InvoiceCreateForm } = load("src\\components\\invoice-create-form.tsx", {
+    react: hookStates([lead.id, { lead: { id: lead.id, email: lead.email } }, "", "Lead address",
+      "course-1", "DMHCA", "INR", "installments", "root", "100", "0"]),
+    "@/app/integrations/operational-ui": { ...opMock, useOperationalData: () => operational(catalog),
+      formValues: () => ({ lead_id: lead.id, company_code: "DMHCA", currency: "INR", billing_address: "Lead address" }) },
+  });
+  const nodes = elements(InvoiceCreateForm({ enrollment: parent, leads: [lead], parents: [parent], busy: false,
+    onSubmit: async payload => { submitted = payload; return true; }, onClose() {} }));
+  assert.deepEqual(nodes.find(node => node.props?.ariaLabel === "Invoice course").props.value, ["course-1", "course-2"]);
+  assert.equal(nodes.find(node => node.props?.["aria-label"] === "Total Price").props.value, "300.00");
+  await nodes.find(node => node.type === "form").props.onSubmit({ preventDefault() {}, currentTarget: {} });
+  assert.deepEqual(submitted.course_ids, ["course-1", "course-2"]);
+  assert.equal(submitted.parent_invoice_id, "root");
+  assert.equal(submitted.discount_percent, 10);
+});
+
 test("hidden optional details are preserved when adding an installment to an existing enrollment", async () => {
   const details = { student_id: "ST-1", place_of_supply: "Delhi", course_details: "Online", sac_code: "9992" };
   const parent = { id: "root", lead_id: lead.id, course_id: "course-1", company_code: "DMHCA", currency: "INR",

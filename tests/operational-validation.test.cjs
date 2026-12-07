@@ -36,6 +36,16 @@ test("invoice validates actual amounts, dates and mandatory discount reason", ()
   assert.equal(api.invoiceInput.safeParse({ ...invoice, payment_type: "emi", discount_reason: "not a discount" }).success, false);
 });
 
+test("multi-course invoices require distinct valid course IDs", () => {
+  const first = "8c5b3271-8bdc-4ccc-9d40-8c741505bb98";
+  const second = "8c5b3271-8bdc-4ccc-9d40-8c741505bb99";
+  const combined = { ...invoice, course_ids: [first, second], company_code: "DMHCA", billing_address: "Address" };
+  assert.equal(api.invoiceInput.safeParse(combined).success, true);
+  assert.equal(api.invoiceInput.safeParse({ ...combined, course_ids: [first, first] }).success, false);
+  assert.equal(api.invoiceInput.safeParse({ ...combined, course_ids: [first] }).success, false);
+  assert.equal(api.invoiceInput.safeParse({ ...combined, course_ids: [first, "invalid"] }).success, false);
+});
+
 test("meeting requires a real supported provider and a future time", () => {
   const meeting = { title: "Consultation", duration_min: "30", provider: "internal", attendee_ids: ["8c5b3271-8bdc-4ccc-9d40-8c741505bb98"], start_at: new Date(Date.now() + 3600000).toISOString() };
   assert.equal(api.meetingInput.safeParse(meeting).success, true);
