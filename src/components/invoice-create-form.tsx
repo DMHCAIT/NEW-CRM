@@ -290,7 +290,7 @@ export function InvoiceCreateForm({ leadId, leads, parents, busy, onSubmit, onCl
           payment_type: paymentType, course_total: total, installment_number: isInstallment ? selectedParent?.next_installment ?? 1 : null,
         }) }} /></details>}
 
-    </fieldset><div className="invoice-form-footer zf-footer"><p>{hasDiscount ? "Save & request approval adds this request to the Accounts and Super Admin Invoices page. After approval, the invoice is emailed to the lead; future installments wait for their invoice dates." : isInstallment ? "Today's installments are emailed on Save with a Pay Now button. Future dates remain scheduled." : "Automatically emailed to the lead."} Eligible owner and creator are copied; active direct reports and accounts@dmhca.in are BCC&apos;d. Sales is excluded from copies.</p>
+    </fieldset><div className="invoice-form-footer zf-footer"><p>{hasDiscount ? "Save & request approval adds this request to the Accounts and Super Admin Invoices page. After approval, the invoice is emailed to the lead; future installments wait for their invoice dates." : isInstallment ? "Today's installments are emailed on Save with a Pay Now button. Future dates remain scheduled." : "Automatically emailed to the lead."} Eligible owner and creator are copied; the creator&apos;s reporting manager and accounts@dmhca.in are BCC&apos;d. Sales is excluded from copies.</p>
       <button type="button" className="button button-secondary" disabled={busy} onClick={onClose}>Cancel</button>
       <button className="button button-primary" disabled={!canSubmit}>{busy ? "Saving..." : hasDiscount || selectedParent?.approval_pending ? "Save & request approval" : isInstallment ? "Save installment plan" : "Save & send invoice"}</button>
     </div></form>

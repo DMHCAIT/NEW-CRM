@@ -151,7 +151,7 @@ export async function POST(request: Request) {
     const message = invoice.status === "pending_approval"
       ? "Discount request submitted for Accounts or Super Admin approval."
       : delivery.sent
-        ? "Invoice saved in CRM; email accepted by SMTP for the lead, with eligible current lead owner and creator copied and active direct reports and accounts@dmhca.in BCC'd."
+        ? "Invoice saved in CRM; email accepted by SMTP for the lead, with eligible current lead owner and creator copied and the creator's reporting manager and accounts@dmhca.in BCC'd."
         : `Invoice issued, but automatic delivery failed: ${delivery.error ?? "check configuration and reconcile."}`;
     return NextResponse.json({ id: data, status: invoice.status, delivery, message, warning: delivery.error ? message : undefined }, { status: 201 });
   } catch (error) { return jsonError(error); }

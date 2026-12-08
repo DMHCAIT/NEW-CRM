@@ -243,22 +243,26 @@ async function deliveryRecipients(admin: SupabaseClient, invoice: InvoiceRow, cr
   const { data: owner, error: ownerError } = await admin.from("profiles").select("email").eq("id", lead.assignee_id).maybeSingle();
   databaseError(ownerError);
   if (!owner?.email || !isEmail(owner.email)) throw new HttpError(400, "Set a valid email address for the lead owner before sending the invoice.");
-  const reportees: { email: string | null }[] = [];
-  let batchSize: number;
-  do {
-    const { data, error } = await admin.from("profiles").select("id,email")
-      .eq("reporting_to", lead.assignee_id).eq("status", "active").is("deleted_at", null)
-      .order("id").range(reportees.length, reportees.length + 199);
-    databaseError(error);
-    if (!data) throw new Error("Direct reportees could not be loaded for invoice delivery.");
-    batchSize = data.length;
-    reportees.push(...data);
-  } while (batchSize === 200);
-  if (reportees.some(reportee => !reportee.email || !isEmail(reportee.email)))
-    throw new HttpError(400, "Set valid email addresses for all active direct reports of the lead owner before sending the invoice or receipt.");
+  const { data: creator, error: creatorError } = await admin.from("profiles")
+    .select("role,reporting_to").eq("id", invoice.created_by).maybeSingle();
+  databaseError(creatorError);
+  const expectedManagerRole = creator?.role === "counselor" ? "team_lead"
+    : creator?.role === "team_lead" ? "manager"
+      : creator?.role === "manager" ? "super_admin" : null;
+  let reportingManagerEmail: string | null = null;
+  if (expectedManagerRole && creator?.reporting_to) {
+    const { data: manager, error: managerError } = await admin.from("profiles")
+      .select("email,role,status,deleted_at").eq("id", creator.reporting_to).maybeSingle();
+    databaseError(managerError);
+    if (manager?.role === expectedManagerRole && manager.status === "active" && !manager.deleted_at) {
+      if (!manager.email || !isEmail(manager.email))
+        throw new HttpError(400, `Set a valid email address for the creator's ${expectedManagerRole.replace("_", " ")} before sending the invoice or receipt.`);
+      reportingManagerEmail = manager.email;
+    }
+  }
   return {
     cc: [invoice.creator_email || creatorEmail, owner.email],
-    bcc: reportees.map(reportee => reportee.email),
+    bcc: [reportingManagerEmail],
   };
 }
 
