@@ -3,6 +3,7 @@ import { databaseError, parseInput, uuid } from "@/lib/server/operational";
 import { buildInvoicePdf } from "@/lib/server/invoice-pdf";
 import { invoicePaymentUrl, invoiceViewUrl } from "@/lib/server/invoice-payment-url";
 import { loadInvoicePaymentSummary } from "@/lib/server/invoice-payment-summary";
+import { invoicePdfFilename } from "@/lib/invoice-policy";
 
 export async function GET(_request: Request, context: { params: Promise<{ id: string }> }) {
   try {
@@ -16,6 +17,6 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     const paymentUrl = invoicePaymentUrl(invoice);
     const payment_summary = await loadInvoicePaymentSummary(supabase, invoice);
     const pdf = await buildInvoicePdf({ ...invoice, payment_summary }, lead, paymentUrl, invoiceViewUrl(invoice));
-    return new Response(pdf, { headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${invoice.invoice_no}.pdf"`, "Cache-Control": "private, no-store" } });
+    return new Response(pdf, { headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${invoicePdfFilename(invoice.invoice_no)}"`, "Cache-Control": "private, no-store" } });
   } catch (error) { return jsonError(error); }
 }

@@ -4,6 +4,7 @@ const { migrationBody, pendingMigrations, databaseOptions, missingSchemaColumns 
 const { PGlite } = require("@electric-sql/pglite");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { readFileSync } = require("node:fs");
 
 test("migration wrapper removes only outer transactions and preserves function bodies", () => {
   const body = "create function example() returns void language plpgsql as $$ begin return; end; $$;";
@@ -61,4 +62,39 @@ test("schema inspection detects billing and mailbox columns missing from an olde
   assert.ok(missing.includes("invoices.course_id"), "a partial schema update must not pass readiness checks");
   for (const column of ["invoice_date", "scheduled_for", "plan_request_id", "delivery_error", "delivery_attempted_at"])
     assert.ok(missing.includes(`invoices.${column}`), "the installment editor must not deploy against an older billing schema");
+});
+
+test("invoice numbering preserves existing invoices and assigns sequential numbers on insert", async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec(`
+    create role anon;
+    create role authenticated;
+    create table public.invoices (id integer primary key, invoice_no text not null unique);
+    insert into public.invoices values (1, 'INV-20261210-98F331965443'), (2, 'NDMHC/26-27/59');
+  `);
+  const migration = readFileSync(path.join(__dirname, "..", "supabase", "migrations", "202612100001_invoice_number_sequence.sql"), "utf8");
+  await db.exec(migration);
+  await db.exec("insert into public.invoices values (3, 'generated-elsewhere'), (4, 'generated-elsewhere');");
+  const { rows } = await db.query("select id, invoice_no from public.invoices order by id");
+  assert.deepEqual(rows.map(row => row.invoice_no), [
+    "INV-20261210-98F331965443", "NDMHC/26-27/59", "NDMHC/26-27/60", "NDMHC/26-27/61",
+  ]);
+  await db.exec("begin; insert into public.invoices values (5, 'temporary'); rollback;");
+  await db.exec("insert into public.invoices values (6, 'next');");
+  assert.equal((await db.query("select invoice_no from public.invoices where id = 6")).rows[0].invoice_no, "NDMHC/26-27/62");
+});
+
+test("invoice numbering resumes after a higher existing number in the same series", async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec(`
+    create role anon;
+    create role authenticated;
+    create table public.invoices (id integer primary key, invoice_no text not null unique);
+    insert into public.invoices values (1, 'NDMHC/26-27/73'), (2, 'NDMHC/25-26/999');
+  `);
+  const migration = readFileSync(path.join(__dirname, "..", "supabase", "migrations", "202612100001_invoice_number_sequence.sql"), "utf8");
+  await db.exec(migration);
+  assert.equal((await db.query("insert into public.invoices values (3, 'unused') returning invoice_no")).rows[0].invoice_no, "NDMHC/26-27/74");
 });

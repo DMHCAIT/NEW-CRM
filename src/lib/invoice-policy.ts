@@ -2,6 +2,8 @@ export const INVOICE_WINDOW_MS = 4 * 24 * 60 * 60 * 1000;
 export const invoiceTaxPercent = (currency: string) => currency === "INR" ? 18 : 0;
 export const invoiceDeadline = (createdAt: string) => new Date(new Date(createdAt).getTime() + INVOICE_WINDOW_MS).toISOString();
 export const invoicePaymentReference = (id: string, revision = 1) => revision > 1 ? `${id.slice(0, 28)}-v${revision}` : id;
+export const invoicePdfFilename = (invoiceNo: string, receipt = false) =>
+  `${invoiceNo.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "-")}${receipt ? "-receipt" : ""}.pdf`;
 export const invoiceStatusShouldRefresh = (status: string) =>
   ["sent", "pending_approval", "pending_review", "scheduled", "expired"].includes(status);
 export function invoiceProviderUrlValid(value: string, currency: string) {

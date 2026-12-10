@@ -10,7 +10,7 @@ import type { BillingCompany } from "@/lib/billing";
 import { SectionLoading } from "@/components/section-loading";
 import { installmentLabel } from "@/lib/invoice-schedule";
 import { buildInvoiceHtml } from "@/lib/invoice-document";
-import { invoiceStatusShouldRefresh } from "@/lib/invoice-policy";
+import { invoicePdfFilename, invoiceStatusShouldRefresh } from "@/lib/invoice-policy";
 import type { InvoiceDocumentDetails } from "@/lib/billing";
 import { installmentPaymentSummary } from "@/lib/invoice-payment-summary";
 
@@ -84,7 +84,7 @@ export function InvoiceWorkspace({ leadId, timelineOnly = false }: { leadId?: st
       if (await blob.slice(0, 5).text() !== "%PDF-") throw new Error("The invoice PDF is incomplete. Please retry.");
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
-      link.href = url; link.download = `${invoice.invoice_no}.pdf`;
+      link.href = url; link.download = invoicePdfFilename(invoice.invoice_no);
       document.body.appendChild(link);
       link.click(); link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 60000);

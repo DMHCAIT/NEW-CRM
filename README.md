@@ -1726,6 +1726,11 @@ or the customer returned from checkout.
 IBMP and DMHCA use one standard invoice layout, with their respective logo and
 brand colors, across creation preview, saved CRM preview, public invoice, email,
 paid email and PDF. Payment updates the existing invoice number, not a new invoice.
+New invoices use the `NDMHC/26-27/60` sequence, incrementing for each invoice,
+including installments. Existing invoice numbers remain unchanged. The `26-27`
+prefix stays fixed until a future database migration changes it; numbering does
+not reset automatically. The sequence starts after 59 or the highest existing
+number in this series, whichever is greater.
 The header uses a prominent bold company name beside the logo and only the
 **INVOICE** title on the right; the invoice number remains in Invoice Details.
 Bill To and Invoice Details use clearly spaced bordered panels, prominent customer

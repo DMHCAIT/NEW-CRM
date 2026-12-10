@@ -14,6 +14,13 @@ function load(file, mocks = {}) {
 }
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 
+test("invoice and receipt PDF filenames retain the invoice number without path separators", () => {
+  const { invoicePdfFilename } = load("src\\lib\\invoice-policy.ts");
+  assert.equal(invoicePdfFilename("NDMHC/26-27/60"), "NDMHC-26-27-60.pdf");
+  assert.equal(invoicePdfFilename("NDMHC/26-27/60", true), "NDMHC-26-27-60-receipt.pdf");
+  assert.equal(invoicePdfFilename("INV-20261210-98F331965443"), "INV-20261210-98F331965443.pdf");
+});
+
 test("public invoice URLs do not change the local login origin and reject invalid origins", () => {
   const env = load("src\\lib\\server\\env.ts");
   const priorApp = process.env.NEXT_PUBLIC_APP_URL;

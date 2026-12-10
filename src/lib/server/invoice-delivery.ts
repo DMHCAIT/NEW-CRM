@@ -8,7 +8,7 @@ import { createInvoicePaymentLink, createPublicStatusToken } from "@/lib/server/
 import { buildInvoicePdf, type InvoicePdfRecord } from "@/lib/server/invoice-pdf";
 import { sendMail } from "@/lib/server/mailer";
 import { appUrl } from "@/lib/server/env";
-import { invoiceDeadline, invoiceProviderUrlValid, invoiceWindowExpired } from "@/lib/invoice-policy";
+import { invoiceDeadline, invoicePdfFilename, invoiceProviderUrlValid, invoiceWindowExpired } from "@/lib/invoice-policy";
 import { invoiceBranding } from "@/lib/invoice-branding";
 import { legacyCompany } from "@/lib/billing";
 import { buildInvoiceHtml } from "@/lib/invoice-document";
@@ -167,7 +167,7 @@ async function sendInvoice(admin: SupabaseClient, invoice: InvoiceRow, lead: Lea
       to: lead.email, cc, bcc, subject: `Invoice ${invoice.invoice_no}`, fromName: branding.legal_name,
       html: invoiceEmail(document),
       attachments: [
-        { filename: `${invoice.invoice_no}.pdf`, content: pdf, contentType: "application/pdf" },
+        { filename: invoicePdfFilename(invoice.invoice_no), content: pdf, contentType: "application/pdf" },
         { filename: `${branding.code}-logo.png`, content: logo, contentType: "image/png", cid: "invoice-logo" },
       ],
     };
@@ -226,7 +226,7 @@ export async function sendPaymentReceipt(admin: SupabaseClient, invoiceId: strin
       buildInvoiceHtml(invoice, { leadName: lead.name, leadEmail: lead.email, logoUrl: "cid:invoice-logo" }),
     ),
     attachments: [
-      { filename: `${invoice.invoice_no}-receipt.pdf`, content: pdf, contentType: "application/pdf" },
+      { filename: invoicePdfFilename(invoice.invoice_no, true), content: pdf, contentType: "application/pdf" },
       { filename: `${branding.code}-logo.png`, content: logo, contentType: "image/png", cid: "invoice-logo" },
     ],
   });
