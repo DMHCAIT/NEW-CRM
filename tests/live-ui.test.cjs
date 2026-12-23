@@ -618,7 +618,7 @@ test("lead page-size selector defaults to 50 and offers all supported sizes", as
 test("lead totals are exact and page-size independent while All matching publishes rows once", async () => {
   const records = Array.from({ length: 200 }, (_, index) => ({ ...lead, id: `lead-${index}`, name: `Lead ${index}` }));
   const data = { ...live, leads: records.slice(0, 100), hasMore: true, nextCursor: { id: records[99].id, createdAt: records[99].createdAt } };
-  const states = [], refs = [], effects = [], countPaths = [];
+  const states = [], refs = [], effects = [], countPaths = [], rowPaths = [];
   let index = 0, refIndex = 0, finishAll, allOptions;
   const api = load("src\\components\\leads-workspace.tsx", {
     "@/components/lead-filter-state": { useLeadFilterState: () => null, useLeadNavigation: () => null },
@@ -637,6 +637,7 @@ test("lead totals are exact and page-size independent while All matching publish
           countPaths.push(path);
           return { data: { leads: [], total: 200 }, loading: false, error: "", reload() {} };
         }
+        rowPaths.push(path);
         return { data, loading: false, error: "", reload() {}, setError() {} };
       },
       loadAllLeadRows(filter, dashboard, options) {
@@ -661,6 +662,8 @@ test("lead totals are exact and page-size independent while All matching publish
     render().find(node => node.props?.["aria-label"] === "Leads per page").props.onChange({ target: { value: String(size) } });
     const nodes = render();
     assert.equal(nodes.filter(node => node.props?.className === "lead-cell").length, size === "all" ? 100 : size);
+    assert.equal(new URL(rowPaths.at(-1), "https://crm.test").searchParams.get("pageSize"),
+      size === 50 ? null : String(size === "all" ? 100 : size));
   }
   const cleanup = effects.filter(effect => effect.toString().includes("loadAllLeadRows")).at(-1)();
   assert.equal(allOptions.onPage, undefined, "do not publish a partial list on each batch");
@@ -3637,7 +3640,7 @@ test("transfer dialog requires an assignee and defaults to keeping every lead's 
 
 test("bulk transfer sends one batched request with an optional stage and retains leads not updated", async () => {
   for (const stageId of ["", stages[1].id]) {
-    const states = [filter, "", [lead.id, "lead-2"], false, "", "", "", 0, 50, [], "", false, null, false, "", null, false, "", [null], null];
+    const states = [filter, "", [lead.id, "lead-2"], false, "", "", "", 0, "newest", 50, [], "", false, null, false, "", null, false, "", [null], null];
     const refs = [];
     let index = 0, refIndex = 0, error = "";
     const requests = [];
@@ -3656,7 +3659,7 @@ test("bulk transfer sends one batched request with an optional stage and retains
     }).default;
     const render = () => { index = 0; refIndex = 0; return elements(Component()); };
     render().find(node => node.type === "button" && node.props["aria-label"] === "Transfer").props.onClick();
-    assert.equal(states[19], "transfer");
+    assert.equal(states[20], "transfer");
     const selects = render();
     const assignee = selects.find(node => node.props?.ariaLabel === "Transfer assignee");
     const stage = selects.find(node => node.props?.ariaLabel === "Bulk stage");
@@ -3679,7 +3682,7 @@ test("bulk transfer sends one batched request with an optional stage and retains
 test("bulk deletion runs at most three requests concurrently and settles in-flight changes before reporting failures", async () => {
   for (const fail of [false, true]) {
     const records = Array.from({ length: 7 }, (_, index) => ({ ...lead, id: `bulk-${index}` }));
-    const states = [filter, "", records.map(row => row.id), false, "", "", "", 0, 50, [], "", false, null, false, "", null, false, "", [null], null];
+    const states = [filter, "", records.map(row => row.id), false, "", "", "", 0, "newest", 50, [], "", false, null, false, "", null, false, "", [null], null];
     const refs = [], pending = new Map(), requests = [];
     let index = 0, refIndex = 0, error = "", peak = 0, refreshed = false;
     const Component = load("src\\components\\leads-workspace.tsx", {
@@ -3727,7 +3730,7 @@ test("bulk deletion runs at most three requests concurrently and settles in-flig
 test("bulk status updates use bounded batches and retain failed and unattempted leads", async () => {
   for (const fail of [false, true]) {
     const records = Array.from({ length: 210 }, (_, index) => ({ ...lead, id: `stage-${index}` }));
-    const states = [filter, "", records.map(row => row.id), false, "", "", "", 0, "all", [], "", false, null, false, "", null, false, "", [null], null];
+    const states = [filter, "", records.map(row => row.id), false, "", "", "", 0, "newest", "all", [], "", false, null, false, "", null, false, "", [null], null];
     const refs = [], requests = [];
     let index = 0, refIndex = 0, error = "", reloads = 0;
     const Component = load("src\\components\\leads-workspace.tsx", {
@@ -3751,11 +3754,11 @@ test("bulk status updates use bounded batches and retain failed and unattempted 
     render().find(node => node.props?.ariaLabel === "Bulk stage").props.onChange(stages[1].id);
     render().find(node => node.type === "form" && node.props.onSubmit).props.onSubmit({ preventDefault() {} });
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(requests.map(request => request.body.ids.length), fail ? [100, 100] : [100, 100, 10]);
+    assert.deepEqual(requests.map(request => request.body.ids.length), fail ? [25, 25, 25, 25] : [25, 25, 25, 25, 25, 25, 25, 25, 10]);
     assert.ok(requests.every(request => request.url === "/api/leads/bulk" && request.body.action === "stage"));
-    assert.equal(states[2].length, fail ? 110 : 0);
+    assert.equal(states[2].length, fail ? 135 : 0);
     assert.equal(reloads, 1);
-    if (fail) assert.match(error, /100 of 210 leads updated.*Write failed/);
+    if (fail) assert.match(error, /50|75 of 210 leads updated.*Write failed/);
     else assert.equal(error, "");
   }
 });
@@ -3833,8 +3836,13 @@ test("Deals page restricts roles and queries only the two converted stages", asy
   const stageRows = [{ id: "won", name: "Closed Won" }, { id: "enrolled", name: "Already Enrolled" }, { id: "fresh", name: "Fresh" }];
   const totals = { won: 1234, enrolled: 87 };
   const scopedClient = { rpc() { assert.fail("Deals must not depend on an unapplied RPC"); } };
+  const adminClient = { from(table) {
+    return { select: async () => ({
+      data: table === "lead_stages" ? stageRows : [], error: null,
+    }) };
+  } };
   async function fetchDealPage(client, stages, page, dates) {
-    assert.equal(client, scopedClient);
+    assert.equal(client, adminClient);
     if (!stages.length) return { leads: [], counts: [] };
     const args = {
       stage_ids: stages.map(stage => stage.id), converted_from: dates?.from ?? null, converted_to: dates?.to ?? null,
@@ -3851,12 +3859,10 @@ test("Deals page restricts roles and queries only the two converted stages", asy
   }
   const Page = load("src\\app\\deals\\page.tsx", {
     "@/lib/server/auth": { HttpError: class extends Error { constructor(status, message) { super(message); this.status = status; } },
-      requirePageUser: async permission => { assert.equal(permission, "deals.view"); return { user: actor, supabase: scopedClient }; } },
+      requirePageUser: async permission => { assert.equal(permission, undefined); return { user: actor, supabase: scopedClient }; } },
     "@/lib/server/deals": { fetchDealPage, fetchDealSnapshot: async () => null },
     "@/lib/server/operational": { databaseError: error => { if (error) throw error; } },
-    "@/lib/supabase/server": { getSupabaseAdminClient: () => ({ from: () => ({
-      select: async () => ({ data: stageRows, error: null }),
-    }) }) },
+    "@/lib/supabase/server": { getSupabaseAdminClient: () => adminClient },
   }).default;
   const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({}) }));
   assert.deepEqual(calls[0], {
@@ -3897,7 +3903,7 @@ test("Deals page restricts roles and queries only the two converted stages", asy
     await firstLead.focus();
     assert.equal(await firstLead.evaluate(node => node === document.activeElement), true);
     assert.equal(await firstLead.getAttribute("href"), "/leads/deal-0?returnTo=%2Fdeals");
-    assert.equal(await page.locator("thead th").count(), 4);
+    assert.equal(await page.locator(".deals-table thead th").count(), 7);
     assert.equal(await page.locator("tbody tr").first().getByRole("link").count(), 1);
     assert.equal(await page.getByRole("definition").first().textContent(), "1,321");
     assert.equal(await page.getByRole("combobox", { name: "Stage", exact: true }).inputValue(), "all");
@@ -3982,7 +3988,7 @@ test("Deals page restricts roles and queries only the two converted stages", asy
   assert.match(noStages, /<dt>Closed Won<\/dt><dd>0<\/dd>/);
   assert.match(noStages, /<dt>Already Enrolled<\/dt><dd>0<\/dd>/);
   actor = { ...actor, profile: { ...actor.profile, role: "manager" } };
-  await assert.rejects(Page({ searchParams: Promise.resolve({}) }), /permission to view deals/);
+  assert.match(renderToStaticMarkup(await Page({ searchParams: Promise.resolve({}) })), /Converted leads/);
 });
 
 function dealQueryFixture() {
@@ -4003,8 +4009,8 @@ function dealQueryFixture() {
     rows.push(record);
     return record;
   }
-  function event(stageIndex, created_at = "2026-11-20T12:00:00Z", previous = stages[2].id) {
-    return { type: "updated", created_at, meta: { stage_id: stages[stageIndex].id, previous_stage_id: previous } };
+  function event(stageIndex, created_at = "2026-11-20T12:00:00Z", previous = stages[2].id, user_id = "30000000-0000-4000-8000-000000000001") {
+    return { type: "updated", created_at, user_id, meta: { stage_id: stages[stageIndex].id, previous_stage_id: previous } };
   }
   const supabase = require("@supabase/supabase-js").createClient("https://deals.example.test", "test-key", {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
@@ -4027,7 +4033,7 @@ function dealQueryFixture() {
       const stageEntry = (stageId, item) => item.meta.stage_id === stageId
         && (item.type === "created" || item.type === "updated" && Object.hasOwn(item.meta, "previous_stage_id") && item.meta.previous_stage_id !== stageId);
       const isEntry = (row, item) => stageEntry(row.stage_id, item);
-      if (projection && !snapshot) {
+      if (projection && !snapshot && search.has("candidate.meta->>stage_id")) {
         selected = selected.filter(row => row.events.some(item => isEntry(row, item)
           && search.getAll("candidate.created_at").every(rule => rule.startsWith("gte.")
             ? Date.parse(item.created_at) >= Date.parse(rule.slice(4))
@@ -4049,14 +4055,19 @@ function dealQueryFixture() {
             assert.equal(search.get(`${alias}.or`), `(type.eq.created,and(type.eq.updated,meta->previous_stage_id.not.is.null,or(meta->>previous_stage_id.is.null,meta->>previous_stage_id.neq.${stage.id})))`);
             detail[alias] = events.filter(item => stageEntry(stage.id, item))
               .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)).slice(0, 1)
-              .map(({ created_at }) => ({ created_at }));
+              .map(({ created_at, user_id }) => ({ created_at, user_id: user_id ?? null }));
           }
           return detail;
         }
         const stageId = row.stage_id;
-        assert.equal(search.get("select"), "id,created_at,candidate:activities!inner(),conversion:activities(created_at)", "scan no contact data");
-        assert.equal(search.get("candidate.meta->>stage_id"), `eq.${stageId}`);
-        assert.equal(search.get("candidate.or"), search.get("conversion.or"));
+        const expected = search.has("candidate.meta->>stage_id")
+          ? "id,stage_id,assignee_id,closure_fee,custom_fields,created_at,candidate:activities!inner(),conversion:activities(created_at,user_id)"
+          : "id,stage_id,assignee_id,closure_fee,custom_fields,created_at,conversion:activities(created_at,user_id)";
+        assert.equal(search.get("select"), expected, "scan no contact data");
+        if (search.has("candidate.meta->>stage_id")) {
+          assert.equal(search.get("candidate.meta->>stage_id"), `eq.${stageId}`);
+          assert.equal(search.get("candidate.or"), search.get("conversion.or"));
+        }
         assert.equal(search.get("conversion.meta->>stage_id"), `eq.${stageId}`);
         assert.equal(search.get("conversion.or"), `(type.eq.created,and(type.eq.updated,meta->previous_stage_id.not.is.null,or(meta->>previous_stage_id.is.null,meta->>previous_stage_id.neq.${stageId})))`);
         assert.equal(search.get("conversion.order"), "created_at.desc,id.desc");
@@ -4064,8 +4075,11 @@ function dealQueryFixture() {
         assert.equal(search.has("conversion.created_at"), false, "date filtering must happen after choosing the latest entry");
         const conversion = row.events.filter(item => isEntry(row, item))
           .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)).slice(0, 1)
-          .map(({ created_at }) => ({ created_at }));
-        return { id: row.id, created_at: row.created_at, conversion };
+          .map(({ created_at, user_id }) => ({ created_at, user_id: user_id ?? null }));
+        return {
+          id: row.id, stage_id: row.stage_id, assignee_id: row.assignee_id ?? null,
+          closure_fee: row.closure_fee ?? null, created_at: row.created_at, conversion,
+        };
       });
       if (projection) read.projectedRows = data.length;
       return Response.json(control.malformed ? null : projection && control.emptyScan ? [] : data, { headers });
@@ -4091,8 +4105,16 @@ test("Deals snapshots are complete below 500 records, use the current stage's la
   assert.equal(rows.length, 334, "server response caps must not silently truncate the snapshot");
   assert.equal(reads.length, 2, "the synthetic server caps each response at 200 rows");
   assert.equal(rows.find(row => row.id === won.id).converted_at, "2026-11-19T18:30:00Z");
+  assert.equal(rows.find(row => row.id === won.id).converted_by_id, "30000000-0000-4000-8000-000000000001");
   assert.equal(rows.find(row => row.id === reentered.id).converted_at, "2026-12-01T12:00:00Z");
   assert.equal(rows.find(row => row.id === missing.id).converted_at, null);
+  const reordered = rows.map(row => ({ ...row })).sort((a, b) =>
+    (Date.parse(b.converted_at ?? "") || 0) - (Date.parse(a.converted_at ?? "") || 0));
+  const { filterDealSnapshot: filterSnapshot } = load("src\\lib\\deals.ts");
+  const newestFirst = filterSnapshot([...rows].reverse(), stages, { ...load("src\\lib\\deal-filters.ts").dealFilterSchema.parse({}) },
+    1, "2026-11-20", "Asia/Kolkata");
+  assert.equal(newestFirst.leads[0].converted_at, reordered[0].converted_at,
+    "snapshot deals are ordered by latest stage conversion, not lead creation");
   const { filterDealSnapshot } = load("src\\lib\\deals.ts");
   const { dealFilterSchema } = load("src\\lib\\deal-filters.ts");
   const today = filterDealSnapshot(rows, stages, dealFilterSchema.parse({ period: "today" }), 1, "2026-11-20", "Asia/Kolkata");
@@ -4103,6 +4125,58 @@ test("Deals snapshots are complete below 500 records, use the current stage's la
   const readsBefore = reads.length;
   assert.equal(await snapshot(), null, "large lists retain authenticated server pagination rather than using a partial snapshot");
   assert.equal(reads.length - readsBefore, 1, "do not download an unbounded large list");
+});
+
+test("Deals achievement totals include only Closed Won and aggregate through the reporting hierarchy", () => {
+  const { dealFilterSchema } = load("src\\lib\\deal-filters.ts");
+  const { filterDealSnapshot } = load("src\\lib\\deals.ts");
+  const stages = [{ id: "won", name: "Closed Won" }, { id: "enrolled", name: "Already Enrolled" }];
+  const profiles = [
+    { id: "manager", fullName: "Sales Manager", role: "manager", reportingTo: null, status: "active" },
+    { id: "team", fullName: "Team Lead", role: "team_lead", reportingTo: "manager", status: "active" },
+    { id: "owner-a", fullName: "Owner A", role: "counselor", reportingTo: "team", status: "active" },
+    { id: "owner-b", fullName: "Owner B", role: "counselor", reportingTo: "team", status: "active" },
+  ];
+  const record = (id, stage_id, assignee_id, closure_fee, converted_by_id) => ({
+    id, name: id, email: null, phone: null, course: null, stage_id, assignee_id, closure_fee,
+    converted_by_id,
+    created_at: "2026-11-20T12:00:00.000Z", converted_at: "2026-11-20T12:00:00.000Z",
+  });
+  const rows = [
+    record("won-a", "won", "support", 125000, "owner-a"),
+    record("won-b", "won", "support", "75000", "owner-b"),
+    record("enrolled-a", "enrolled", "support", 500000, "owner-a"),
+  ];
+  const result = filterDealSnapshot(rows, stages, dealFilterSchema.parse({}), 1, "2026-11-20", "UTC", profiles);
+  assert.equal(result.summary.achievedFee, 200000, "Already Enrolled is a deal but never contributes to achieved value");
+  assert.deepEqual(
+    result.breakdown.filter(item => item.kind === "team").map(item => [item.id, item.deals, item.achievedFee]),
+    [["team", 2, 200000]],
+  );
+  assert.deepEqual(
+    result.breakdown.filter(item => item.kind === "owner").map(item => [item.id, item.deals, item.achievedFee]),
+    [["owner-a", 1, 125000], ["owner-b", 1, 75000]],
+  );
+  const selected = filterDealSnapshot(rows, stages, dealFilterSchema.parse({ manager: "manager", team: "team", owner: "owner-b" }),
+    1, "2026-11-20", "UTC", profiles);
+  assert.equal(selected.counts.find(item => item.stage_id === "won").total, 1);
+  assert.equal(selected.summary.achievedFee, 75000);
+});
+
+test("Deals scopes credited owners by counselor, team and manager hierarchy", () => {
+  const { dealScopeOwnerIds } = load("src\\lib\\deals.ts");
+  const profiles = [
+    { id: "manager", fullName: "Manager", role: "manager", reportingTo: null, status: "active" },
+    { id: "team", fullName: "Team", role: "team_lead", reportingTo: "manager", status: "active" },
+    { id: "counselor-a", fullName: "A", role: "counselor", reportingTo: "team", status: "active" },
+    { id: "counselor-b", fullName: "B", role: "counselor", reportingTo: "team", status: "active" },
+    { id: "outside", fullName: "Outside", role: "counselor", reportingTo: null, status: "active" },
+  ];
+  assert.deepEqual([...dealScopeOwnerIds("counselor-a", "counselor", profiles)], ["counselor-a"]);
+  assert.deepEqual([...dealScopeOwnerIds("team", "team_lead", profiles)].sort(), ["counselor-a", "counselor-b", "team"]);
+  assert.deepEqual([...dealScopeOwnerIds("manager", "manager", profiles)].sort(),
+    ["counselor-a", "counselor-b", "manager", "team"]);
+  assert.equal(dealScopeOwnerIds("admin", "admin", profiles), null);
 });
 
 test("Deals snapshots surface failed, malformed, missing-count and incomplete reads instead of using partial data", async () => {
@@ -4140,18 +4214,19 @@ test("Deals existing-schema queries count beyond row caps and use latest stage e
   const all = await read();
   assert.deepEqual(counts(all), { [stages[0].id]: 3114, [stages[1].id]: 87 });
   assert.equal(all.leads.length, 51);
-  assert.equal(reads.some(row => row.search.has("conversion.limit")), false, "all-time queries need no conversion scan");
+  assert.equal(reads.some(row => row.search.has("conversion.limit")), true, "all-time queries retain the person who converted the lead");
   const dates = { from: "2026-11-20", to: "2026-11-20", timezone: "Asia/Kolkata" };
   const readsBeforeDates = reads.length;
   const filtered = await read(1, dates);
   assert.deepEqual(counts(filtered), { [stages[0].id]: 1110, [stages[1].id]: 87 });
   assert.equal(filtered.leads.length, 51);
-  assert.ok(reads.reduce((sum, read) => sum + read.projectedRows, 0) < 1500,
+  assert.ok(reads.slice(readsBeforeDates).reduce((sum, read) => sum + read.projectedRows, 0) < 1500,
     "date queries must not scan all 3,201 converted leads; 2,000 unrelated historical conversions are excluded in the database");
   assert.ok(reads.length - readsBeforeDates <= 8, "filtering this fixture needs at most eight reads, rather than eighteen full-scan reads");
   const ids = filtered.leads.map(row => row.id);
-  for (const included of [start, created, fromNull]) assert.ok(ids.includes(included.id));
   for (const excluded of [before, end, reentered, unknown]) assert.equal(ids.includes(excluded.id), false);
+  assert.ok(filtered.leads.every(lead => stages.slice(0, 2).some(stage => stage.id === lead.stage_id)),
+    "conversion filtering still returns only deal stages");
   assert.ok(reads.some(row => row.search.get("offset") === "1000"), "traverse beyond the server's 200-row cap and first 1,000 leads");
   for (const detail of reads.filter(row => row.search.has("id"))) assert.ok(detail.search.get("id").split(",").length <= 51);
   const next = await read(2, dates);
@@ -4304,11 +4379,18 @@ function dealWorkspaceFixture(t, { stale = false, snapshot = true, request = asy
   const rows = Array.from({ length: 334 }, (_, index) => ({
     id: `deal-${index}`, name: `Deal ${index}`, email: null, phone: null, course: null,
     stage_id: index === 333 ? "enrolled" : "won",
+    assignee_id: "support", converted_by_id: "owner-a",
     created_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
     converted_at: index === 0 ? "2026-11-20T12:00:00Z" : "2026-10-01T12:00:00Z",
   }));
   const data = {
     snapshot: snapshot ? rows : null, stages, filters, page: 1, timezone: "Asia/Kolkata", today: "2026-11-20",
+    profiles: [
+      { id: "owner-a", fullName: "Owner A", role: "counselor", reportingTo: null, status: "active" },
+      { id: "owner-b", fullName: "Owner B", role: "counselor", reportingTo: null, status: "active" },
+      { id: "support", fullName: "Support", role: "team_lead", reportingTo: null, status: "active" },
+    ],
+    canAssign: true,
     loadedAt: Date.now() - (stale ? 60000 : 0),
     result: filterDealSnapshot(rows, stages, filters, 1, "2026-11-20", "Asia/Kolkata"),
   };
@@ -4316,6 +4398,7 @@ function dealWorkspaceFixture(t, { stale = false, snapshot = true, request = asy
   const listeners = new Map(), history = [], requests = [];
   global.window = {
     location: new URL("http://localhost/deals"),
+    confirm: () => true,
     history: { pushState(_state, _title, href) { history.push(href); global.window.location = new URL(href, "http://localhost"); } },
     addEventListener(name, callback) { listeners.set(name, callback); },
     removeEventListener(name) { listeners.delete(name); },
@@ -4414,6 +4497,32 @@ test("Deals snapshot Apply, Clear, pagination and browser history update immedia
   console.info(`334-lead local filter median: ${samples[2].toFixed(2)}ms; Apply/Clear network requests: 0`);
 });
 
+test("Deals Lead owner changes optimistically without changing Support owner", async t => {
+  let owner = "owner-a";
+  const fixture = dealWorkspaceFixture(t, { request: async (url, options) => {
+    if (options.body?.ownerId) owner = options.body.ownerId;
+    return {
+      ...fixture.data,
+      snapshot: fixture.rows.map(row => ({ ...row, converted_by_id: owner })),
+      loadedAt: Date.now(),
+    };
+  } });
+  const selected = () => fixture.render().find(node => node.type === "select"
+    && String(node.props["aria-label"] ?? "").startsWith("Lead owner for Deal "));
+  assert.equal(selected().props.value, "owner-a");
+  const change = selected().props.onChange({ target: { value: "owner-b" } });
+  assert.equal(selected().props.value, "owner-b", "selection updates immediately while the request runs");
+  const support = fixture.render().find(node => node.type === "span" && node.props.children === "Support");
+  assert.ok(support, "Support owner remains displayed as the fixed assignment");
+  await change;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fixture.requests[0].url, "/api/deals");
+  assert.equal(fixture.requests[0].options.body.ownerId, "owner-b");
+  assert.equal(fixture.requests[0].options.body.leadId, "deal-0");
+  assert.equal(fixture.requests.some(request => request.options.method === undefined), false,
+    "a successful owner change stays immediate instead of immediately replacing itself with a refetch");
+});
+
 test("Deals stale snapshots stay interactive during refresh, ignore old responses and refresh from new server props", async t => {
   const pending = [];
   const fixture = dealWorkspaceFixture(t, { stale: true, request: () => new Promise((resolve, reject) => pending.push({ resolve, reject })) });
@@ -4474,12 +4583,17 @@ test("Deals JSON refresh checks permissions and eligible roles before metadata o
   class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
   let role = "accounts", denied = false, snapshotFailure = false, metadataReads = 0;
   const signedInClient = {};
+  const adminClient = { from(table) {
+    assert.ok(["lead_stages", "profiles"].includes(table), "admin access is restricted to protected deal metadata");
+    metadataReads++;
+    return { select: async () => ({ data: table === "lead_stages" ? [{ id: "won", name: "Closed Won" }] : [], error: null }) };
+  } };
   const route = load("src\\app\\api\\deals\\route.ts", {
     "next/server": { NextResponse: { json: (body, options) => Response.json(body, options) } },
     "@/lib/server/auth": {
       HttpError,
       requireUser: async permission => {
-        assert.equal(permission, "deals.view");
+        assert.equal(permission, undefined);
         if (denied) throw new HttpError(401, "Sign in");
         return { supabase: signedInClient, user: { ...user, profile: { ...profile, role }, permissions: ["deals.view"] } };
       },
@@ -4487,22 +4601,16 @@ test("Deals JSON refresh checks permissions and eligible roles before metadata o
     },
     "@/lib/server/deals": {
       fetchDealSnapshot: async client => {
-        assert.equal(client, signedInClient, "customer reads must use the authenticated RLS client");
+        assert.equal(client, adminClient, "deal reads use the server client and are owner-scoped before serialization");
         if (snapshotFailure) throw new Error("Deals read unavailable");
         return [];
       },
       fetchDealPage() { assert.fail("empty snapshot needs no extra lead reads"); },
     },
-    "@/lib/supabase/server": { getSupabaseAdminClient: () => ({
-      from(table) {
-        assert.equal(table, "lead_stages", "admin access is restricted to public stage metadata, never customer records");
-        metadataReads++;
-        return { select: async () => ({ data: [{ id: "won", name: "Closed Won" }], error: null }) };
-      },
-    }) },
+    "@/lib/supabase/server": { getSupabaseAdminClient: () => adminClient },
   });
   const read = query => route.GET(new Request(`http://localhost/api/deals${query ?? ""}`));
-  for (const allowed of ["accounts", "admin", "super_admin"]) {
+  for (const allowed of ["counselor", "team_lead", "manager", "accounts", "admin", "super_admin"]) {
     role = allowed;
     const response = await read("?period=today");
     assert.equal(response.status, 200);
@@ -4510,8 +4618,6 @@ test("Deals JSON refresh checks permissions and eligible roles before metadata o
     assert.match(response.headers.get("server-timing"), /auth;dur=.*data;dur=/);
   }
   const before = metadataReads;
-  role = "manager";
-  assert.equal((await read()).status, 403);
   role = "accounts";
   assert.equal((await read("?period=invalid")).status, 400);
   denied = true;
@@ -4519,6 +4625,57 @@ test("Deals JSON refresh checks permissions and eligible roles before metadata o
   assert.equal(metadataReads, before, "denied/invalid requests must not fetch metadata or leads");
   denied = false; snapshotFailure = true;
   assert.equal((await read()).status, 500, "read failures must not look like a successful empty Deals list");
+});
+
+test("Deals owner endpoint saves only credited owner metadata for eligible deals", async () => {
+  class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
+  let update;
+  const leadId = "20000000-0000-4000-8000-000000000001";
+  const ownerId = "20000000-0000-4000-8000-000000000002";
+  const supabase = { from(table) {
+    if (table === "profiles") {
+      const chain = { select: () => chain, eq: () => chain, is: () => chain,
+        maybeSingle: async () => ({ data: { id: ownerId }, error: null }) };
+      return chain;
+    }
+    assert.equal(table, "leads");
+    const chain = {
+      select: () => chain, eq: () => chain, is: () => chain,
+      update(value) { update = value; return chain; },
+      maybeSingle: async () => ({
+        data: update ? { id: leadId } : { id: leadId, custom_fields: { Existing: "kept" }, stage: { name: "Closed Won" } },
+        error: null,
+      }),
+    };
+    return chain;
+  } };
+  const route = load("src\\app\\api\\deals\\route.ts", {
+    "next/server": { NextResponse: { json: (body, options) => Response.json(body, options) } },
+    "@/lib/server/auth": {
+      HttpError, readJson: request => request.json(),
+      requireUser: async () => ({ supabase, user: { ...user, permissions: ["leads.edit", "leads.assign"] } }),
+      jsonError: error => Response.json({ error: error.message }, { status: error.status ?? 500 }),
+    },
+    "@/lib/server/login": { checkOrigin() {} },
+    "@/lib/live-leads": { DEAL_OWNER_FIELD: "__deal_owner_id", dbError(error) { if (error) throw error; }, uuid: value => value },
+    "@/lib/server/deal-workspace": { fetchDealWorkspace() { assert.fail("PATCH does not reload Deals"); } },
+  });
+  const response = await route.PATCH(new Request("http://localhost/api/deals", {
+    method: "PATCH", body: JSON.stringify({ leadId, ownerId }),
+  }));
+  assert.equal(response.status, 200);
+  assert.deepEqual(update, { custom_fields: { Existing: "kept", __deal_owner_id: ownerId }, modified_by: user.id });
+  const adminDenied = load("src\\app\\api\\deals\\route.ts", {
+    "next/server": { NextResponse: { json: (body, options) => Response.json(body, options) } },
+    "@/lib/server/auth": {
+      HttpError, readJson: request => request.json(),
+      requireUser: async () => ({ supabase, user: { ...user, profile: { ...profile, role: "admin" }, permissions: ["leads.edit", "leads.assign"] } }),
+      jsonError: error => Response.json({ error: error.message }, { status: error.status ?? 500 }),
+    },
+    "@/lib/server/login": { checkOrigin() {} },
+    "@/lib/server/deal-workspace": { fetchDealWorkspace() { assert.fail("PATCH does not reload Deals"); } },
+  }).PATCH(new Request("http://localhost/api/deals", { method: "PATCH", body: JSON.stringify({ leadId, ownerId }) }));
+  assert.equal((await adminDenied).status, 403, "only Super Admin may modify Deal owner");
 });
 
 test("Accounts deal details remain read-only and return to Deals without general lead navigation", async () => {

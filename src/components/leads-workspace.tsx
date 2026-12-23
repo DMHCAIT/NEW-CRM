@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArrowRightLeft, CheckCircle2, Columns3, Download, ListFilter, Plus, RefreshCw, Save, Search, Trash2, Users, X } from "lucide-react";
+import { ArrowDown, ArrowRightLeft, ArrowUp, CheckCircle2, Columns3, Download, ListFilter, Plus, RefreshCw, Save, Search, Trash2, Users, X } from "lucide-react";
 import { SearchableDropdown } from "@/components/searchable-dropdown";
 import { StageBadge } from "@/components/lead-helpers";
 import { useLeadFilterState, useLeadNavigation } from "@/components/lead-filter-state";
@@ -55,9 +55,15 @@ export default function LeadsWorkspace({ initialFilter, dashboard = false, initi
   const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const [assigneeId, setAssigneeId] = useState("");
   const [stageId, setStageId] = useState("");
   const [page, setPage] = useState(0);
+  const [sort, setSort] = useState<"newest" | "followUp" | "followUpDesc">("newest");
   const [pageSize, setPageSize] = useState<number | "all">(50);
   const [allRows, setAllRows] = useState<Lead[]>([]);
   const [allRowsKey, setAllRowsKey] = useState("");
@@ -79,7 +85,12 @@ export default function LeadsWorkspace({ initialFilter, dashboard = false, initi
     ...JSON.parse(settledFilterKey) as SavedLeadFilter, quickView: filter.quickView,
   }), [settledFilterKey, filter.quickView]);
   const settledQueryFilterKey = JSON.stringify(queryFilter);
-  const path = leadQueryPath(queryFilter, { cursor: cursors[page], dashboard, pageSize: 50 });
+  const descendingFollowUp = sort === "followUpDesc";
+  const requestedPageSize = pageSize === "all" ? 100 : pageSize;
+  const path = leadQueryPath(queryFilter, {
+    cursor: descendingFollowUp ? null : cursors[page], dashboard, pageSize: requestedPageSize,
+    sort, offset: descendingFollowUp ? page * requestedPageSize : 0,
+  });
   const initialPath = leadQueryPath(initialFilter ?? emptyFilter(), { dashboard, pageSize: 100 });
   const { data, loading, refreshing, error, reload, setError } = useLiveLeadData(
     path, loadLeadListData, getCachedLeadListData, path === initialPath ? initialData : undefined,
@@ -103,13 +114,14 @@ export default function LeadsWorkspace({ initialFilter, dashboard = false, initi
     setAllRowsLoading(true);
     void loadAllLeadRows(queryFilter, dashboard, {
       initialPage: data,
+      sort,
       shouldContinue: () => active,
     })
       .then(rows => { if (active) { setAllRows([...rows]); setAllRowsKey(settledQueryFilterKey); } })
       .catch(error => { if (active) setError(error instanceof Error ? error.message : "Could not load all matching leads."); })
       .finally(() => { if (active) setAllRowsLoading(false); });
     return () => { active = false; };
-  }, [pageSize, settledQueryFilterKey, dashboard, validation, queryUpdating, queryFilter, setError, loading, data]);
+  }, [pageSize, settledQueryFilterKey, dashboard, validation, queryUpdating, queryFilter, setError, loading, data, sort]);
   const [bulkAction, setBulkAction] = useState<"transfer" | "stage" | "delete" | null>(null);
   const bulkDialogRef = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -138,6 +150,13 @@ export default function LeadsWorkspace({ initialFilter, dashboard = false, initi
   function changeFilter(next: SavedLeadFilter) {
     retainedFilters?.set(filterScope, next);
     setFilter(next);
+    setPage(0);
+    setCursors([null]);
+    setSelected([]);
+    setAllRowsKey("");
+  }
+  function changeSort(next: typeof sort) {
+    setSort(next);
     setPage(0);
     setCursors([null]);
     setSelected([]);
@@ -229,19 +248,40 @@ export default function LeadsWorkspace({ initialFilter, dashboard = false, initi
       const completed: string[] = [];
       try {
         if (action === "transfer" || action === "stage") {
-          for (let offset = 0; offset < ids.length; offset += 100) {
-            const batch = ids.slice(offset, offset + 100);
-            const result = await apiRequest<{ updatedIds: string[] }>("/api/leads/bulk", {
-              method: "POST",
-              body: action === "transfer"
-                ? { ids: batch, assigneeId, ...(stageId ? { stageId } : {}) }
-                : { action: "stage", ids: batch, stageId },
-            });
-            completed.push(...result.updatedIds);
-            if (result.updatedIds.length !== batch.length) {
-              throw new Error("Some selected leads were unavailable or could not be updated.");
+          const pending = Array.from({ length: Math.ceil(ids.length / 25) }, (_, index) =>
+            ids.slice(index * 25, index * 25 + 25));
+          let failure: Error | undefined;
+          async function worker() {
+            while (pending.length && !failure) {
+              const batch = pending.shift()!;
+              try {
+                let result: { updatedIds: string[] } | undefined;
+                for (let attempt = 0; attempt < 2; attempt++) {
+                  try {
+                    result = await apiRequest<{ updatedIds: string[] }>("/api/leads/bulk", {
+                      method: "POST",
+                      body: action === "transfer"
+                        ? { ids: batch, assigneeId, ...(stageId ? { stageId } : {}) }
+                        : { action: "stage", ids: batch, stageId },
+                    });
+                    break;
+                  } catch (error) {
+                    const message = error instanceof Error ? error.message : "";
+                    if (attempt > 0 || !/network|temporar|timeout|request failed \(5\d\d\)/i.test(message)) throw error;
+                  }
+                }
+                if (!result) throw new Error("Bulk update could not be completed.");
+                completed.push(...result.updatedIds);
+                if (result.updatedIds.length !== batch.length) {
+                  throw new Error("Some selected leads were unavailable or could not be updated.");
+                }
+              } catch (error) {
+                failure ??= error instanceof Error ? error : new Error("Update failed.");
+              }
             }
           }
+          await Promise.all(Array.from({ length: Math.min(3, pending.length) }, worker));
+          if (failure) throw failure;
         } else {
           const remaining = [...ids];
           let failure: Error | undefined;
@@ -316,7 +356,12 @@ export default function LeadsWorkspace({ initialFilter, dashboard = false, initi
       {columnSaving && <span className="visually-hidden" role="status">Saving columns...</span>}
       {columnError && <p className="lead-column-error" role="alert">{columnError}</p>}
     </section>, document.body)}
-    <div className="table-wrap"><table className="data-table leads-table" aria-label="Leads" style={{ width: 42 + columns.reduce((width, key) => width + columnWidth(key), 0) }}><colgroup><col style={{ width: 42 }} />{columns.map(key => <col key={key} style={{ width: columnWidth(key) }} />)}</colgroup><thead><tr><th className="lead-selection-cell"><input type="checkbox" aria-label="Select page" disabled={staleResults} checked={visible.length > 0 && visible.every((lead) => selected.includes(lead.id))} onChange={(e) => setSelected(e.target.checked ? [...new Set([...selected, ...visible.map((r) => r.id)])] : selected.filter((id) => !visible.some((r) => r.id === id)))} /></th>{columns.map((key) => <th key={key} title={availableColumns.find((c) => c.key === key)?.label}>{availableColumns.find((c) => c.key === key)?.label}</th>)}</tr></thead><tbody>
+    <div className="table-wrap"><table className="data-table leads-table" aria-label="Leads" style={{ width: 42 + columns.reduce((width, key) => width + columnWidth(key), 0) }}><colgroup><col style={{ width: 42 }} />{columns.map(key => <col key={key} style={{ width: columnWidth(key) }} />)}</colgroup><thead><tr><th className="lead-selection-cell"><input type="checkbox" aria-label="Select page" disabled={staleResults} checked={visible.length > 0 && visible.every((lead) => selected.includes(lead.id))} onChange={(e) => setSelected(e.target.checked ? [...new Set([...selected, ...visible.map((r) => r.id)])] : selected.filter((id) => !visible.some((r) => r.id === id)))} /></th>{columns.map((key) => <th key={key} title={availableColumns.find((c) => c.key === key)?.label}>
+      <span className="lead-column-heading">{availableColumns.find((c) => c.key === key)?.label}{key === "followUp" && <span className="lead-followup-sort" role="group" aria-label="Sort by next follow-up">
+        <button type="button" className={sort === "followUp" ? "is-active" : ""} aria-label="Sort next follow-up ascending" aria-pressed={sort === "followUp"} onClick={() => changeSort("followUp")}><ArrowUp size={13} /></button>
+        <button type="button" className={sort === "followUpDesc" ? "is-active" : ""} aria-label="Sort next follow-up descending" aria-pressed={sort === "followUpDesc"} onClick={() => changeSort("followUpDesc")}><ArrowDown size={13} /></button>
+      </span>}</span>
+    </th>)}</tr></thead><tbody>
       {visible.map((lead) => <tr key={lead.id}><td className="lead-selection-cell"><input type="checkbox" aria-label={`Select ${lead.name}`} disabled={staleResults} checked={selected.includes(lead.id)} onChange={(e) => setSelected(e.target.checked ? [...selected, lead.id] : selected.filter((id) => id !== lead.id))} /></td>{columns.map((key, index) => {
         const raw = leadColumnValue(lead, key);
         const value = ["createdAt", "modifiedAt", "lastVisitAt"].includes(key) ? formatDateTime(String(raw ?? ""), hydrated ? undefined : serverDateTimeFormatter) || "—" : raw === "" || raw === undefined ? "—" : raw;

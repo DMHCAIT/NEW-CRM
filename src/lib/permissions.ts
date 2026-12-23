@@ -20,17 +20,17 @@ export function canExportLeadData(role: CrmRole) {
 export const DEFAULT_ROLE_PERMISSIONS: Record<CrmRole, Permission[]> = {
   counselor: [
     "dashboard.view", "leads.view", "leads.create", "leads.edit", "leads.merge", "pipeline.view",
-    "meetings.view", "meetings.manage", "invoices.view", "invoices.create", "reports.view",
+    "meetings.view", "meetings.manage", "invoices.view", "invoices.create", "reports.view", "deals.view",
   ],
   team_lead: [
     "dashboard.view", "leads.view", "leads.create", "leads.edit", "leads.assign", "leads.merge",
     "pipeline.view", "meetings.view", "meetings.manage", "invoices.view", "invoices.create",
-    "reports.view",
+    "reports.view", "deals.view",
   ],
   manager: [
     "dashboard.view", "leads.view", "leads.create", "leads.edit", "leads.assign", "leads.delete", "leads.merge",
     "pipeline.view", "automations.view", "automations.manage", "meetings.view", "meetings.manage",
-    "invoices.view", "invoices.create", "reports.view", "reports.export",
+    "invoices.view", "invoices.create", "reports.view", "reports.export", "deals.view",
   ],
   accounts: ["deals.view", "invoices.view", "invoices.create", "invoices.approve", "courses.manage"],
   admin: [

@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 export default async function DealsPage({ searchParams }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { supabase, user } = await requirePageUser("deals.view");
+  const { supabase, user } = await requirePageUser();
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(await searchParams)) {
     const first = Array.isArray(value) ? value[0] : value;

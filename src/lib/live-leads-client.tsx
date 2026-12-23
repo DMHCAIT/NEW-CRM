@@ -51,10 +51,12 @@ export async function loadLeadListData(path: string, options: { maxAgeMs: number
 
 export async function loadAllLeadRows(filter: SavedLeadFilter, dashboard = false, options: {
   initialPage?: LeadPage; onPage?: (leads: Lead[]) => void; shouldContinue?: () => boolean;
+  sort?: string;
 } = {}): Promise<Lead[]> {
   const leads: Lead[] = [];
   const seenCursors = new Set<string>();
   let cursor: LeadCursor | null = options.initialPage?.nextCursor ?? null;
+  let offset = options.initialPage?.leads.length ?? 0;
   if (options.initialPage) {
     leads.push(...options.initialPage.leads);
     options.onPage?.(leads);
@@ -62,12 +64,16 @@ export async function loadAllLeadRows(filter: SavedLeadFilter, dashboard = false
   }
   for (;;) {
     if (options.shouldContinue && !options.shouldContinue()) return leads;
-    const path = leadQueryPath(filter, { cursor, dashboard, pageSize: 100 });
+    const path = leadQueryPath(filter, {
+      cursor: options.sort === "followUpDesc" ? null : cursor, dashboard, pageSize: 100,
+      sort: options.sort, offset: options.sort === "followUpDesc" ? offset : 0,
+    });
     const params = new URLSearchParams(path.split("?")[1]);
     params.set("metadata", "0");
     const page = await apiRequest<LeadPage>(`/api/leads?${params}`, { maxAgeMs: 0 });
     if (options.shouldContinue && !options.shouldContinue()) return leads;
     leads.push(...page.leads);
+    offset += page.leads.length;
     options.onPage?.(leads);
     if (!page.hasMore) return leads;
     const nextCursorKey = JSON.stringify(page.nextCursor);

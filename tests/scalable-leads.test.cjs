@@ -272,6 +272,32 @@ test("lead query parsing rejects malformed filters, cursors, timezone, offsets a
     { sort: "name",cursor: JSON.stringify({ id: "42000000-0000-4000-8000-000000000001",createdAt: "2026-10-20T00:00:00Z" }) },
     { filter: JSON.stringify({ ...base().filter,criteria: [{ id: "",field: "createdAt",operator: "between",value: "2026-10-20",secondValue: "2026-10-01" }] }) },
   ]) assert.throws(() => leadQuery.queryParameters(new URLSearchParams(params)),error => error.status === 400);
+  assert.equal(leadQuery.queryParameters(new URLSearchParams({ sort: "followUpDesc" })).sort, "followUpDesc");
+});
+
+test("descending follow-up pages select from the end of the indexed ascending order", async () => {
+  const calls = [];
+  const client = {
+    rpc: async (name, args) => {
+      calls.push(args);
+      if (args.count_only) return { data: { ids: [], hasMore: false, total: 123 }, error: null };
+      const ids = Array.from({ length: args.page_size }, (_, index) => String(args.page_offset + index));
+      return { data: { ids, hasMore: false, nextCursor: null }, error: null };
+    },
+    from: () => {
+      const chain = { select: () => chain, in: () => chain, eq: () => chain,
+        order: () => chain, limit: () => chain, returns: async () => ({ data: [], error: null }) };
+      return chain;
+    },
+  };
+  const parsed = leadQuery.queryParameters(new URLSearchParams({ sort: "followUpDesc", offset: "50" }));
+  const page = await leadQuery.fetchLeadPage(client, parsed, 50);
+  assert.deepEqual(calls.map(call => [call.count_only, call.page_offset, call.sort_key]), [
+    [true, 0, "followUp"], [false, 23, "followUp"],
+  ]);
+  assert.equal(page.leads.length, 0);
+  assert.equal(calls[1].page_size, 50);
+  assert.equal(page.hasMore, true);
 });
 
 test("relative filter days follow the browser timezone while dashboard queries remain UTC", () => {

@@ -37,7 +37,7 @@ export function queryParameters(params: URLSearchParams) {
   const offset = Number(params.get("offset") ?? 0);
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1000000) throw new HttpError(400, "Invalid page offset.");
   const sort = params.get("sort") ?? "newest";
-  if (!["newest", "name", "followUp"].includes(sort)) throw new HttpError(400, "Invalid lead sort.");
+  if (!["newest", "name", "followUp", "followUpDesc"].includes(sort)) throw new HttpError(400, "Invalid lead sort.");
   if (cursor && sort !== "newest" && (!("name" in cursor) || typeof cursor.name !== "string"
     || (sort === "followUp" && (!("followUpAt" in cursor) || (cursor.followUpAt !== null
       && (typeof cursor.followUpAt !== "string" || !Number.isFinite(Date.parse(cursor.followUpAt)))))))) {
@@ -71,6 +71,25 @@ export function databaseFilter(filter: SavedLeadFilter, timezone: string, dashbo
 type LeadPageIds = Omit<LeadPage, "leads"> & { ids: string[] };
 
 async function fetchDatabaseLeadPageIds(client: SupabaseClient, query: LeadQuery, pageSize: number): Promise<LeadPageIds> {
+  if (query.sort === "followUpDesc" && !query.countOnly) {
+    const counted = await fetchDatabaseLeadPageIds(client, {
+      ...query, sort: "followUp", countOnly: true, cursor: null, offset: 0,
+    }, pageSize);
+    const total = counted.total ?? 0;
+    const remaining = Math.max(total - query.offset, 0);
+    if (!remaining) return { ids: [], hasMore: false, nextCursor: null };
+    const size = Math.min(pageSize, remaining);
+    const page = await fetchDatabaseLeadPageIds(client, {
+      ...query, sort: "followUp", countOnly: false, cursor: null, offset: Math.max(total - query.offset - size, 0),
+    }, size);
+    const ids = [...page.ids].reverse();
+    const hasMore = query.offset + ids.length < total;
+    return {
+      ids, hasMore,
+      nextCursor: hasMore ? { id: ids.at(-1)!, createdAt: new Date(0).toISOString() } : null,
+      total,
+    };
+  }
   const { data, error } = await client.rpc("crm_lead_page", {
     filter_json: databaseFilter(query.filter, query.dashboard ? "UTC" : query.timezone, query.dashboard),
     timezone_name: query.dashboard ? "UTC" : query.timezone,

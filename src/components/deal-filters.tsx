@@ -3,15 +3,20 @@
 import { useState } from "react";
 import { CalendarDays, SlidersHorizontal } from "lucide-react";
 import { dealFilterSchema, type DealFilters } from "@/lib/deal-filters";
+import { dealProfileHierarchy, type DealProfile } from "@/lib/deals";
 
 const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-export function DealFiltersForm({ filters, timezone, today, onApply, pending = false }: {
+export function DealFiltersForm({ filters, timezone, today, onApply, pending = false, profiles = [] }: {
   filters: DealFilters; timezone: string; today: string; onApply: (filters: DealFilters) => void; pending?: boolean;
+  profiles?: DealProfile[];
 }) {
   const [period, setPeriod] = useState(filters.period);
   const [error, setError] = useState("");
-  const active = filters.stage !== "all" || filters.period !== "all";
+  const active = filters.stage !== "all" || filters.period !== "all" || !!filters.manager || !!filters.team || !!filters.owner;
+  const managers = profiles.filter(profile => profile.role === "manager");
+  const teams = profiles.filter(profile => profile.role === "team_lead");
+  const owners = profiles.filter(profile => ["counselor", "team_lead", "manager"].includes(profile.role));
   function applyFilters(next: DealFilters) {
     setError("");
     onApply(next);
@@ -28,6 +33,7 @@ export function DealFiltersForm({ filters, timezone, today, onApply, pending = f
         stage: values.get("stage"), period: values.get("period"),
         month: values.get("month") ?? "", year: values.get("year") ?? "",
         from: values.get("from") ?? "", to: values.get("to") ?? "",
+        manager: values.get("manager") ?? "", team: values.get("team") ?? "", owner: values.get("owner") ?? "",
       });
       if (!parsed.success) { setError(parsed.error.issues.map(issue => issue.message).join(" ")); return; }
       applyFilters(parsed.data);
@@ -49,9 +55,24 @@ export function DealFiltersForm({ filters, timezone, today, onApply, pending = f
         <label><span>From</span><input name="from" type="date" required defaultValue={filters.from} /></label>
         <label><span>To</span><input name="to" type="date" required defaultValue={filters.to} /></label>
       </>}
+      {managers.length > 0 && <label><span>Manager</span><select name="manager" defaultValue={filters.manager}>
+        <option value="">All managers</option>{managers.map(profile => <option key={profile.id} value={profile.id}>{profile.fullName}{profile.status === "inactive" ? " (inactive)" : ""}</option>)}
+      </select></label>}
+      {teams.length > 0 && <label><span>Team</span><select name="team" defaultValue={filters.team}>
+        <option value="">All teams</option>{teams.filter(profile => {
+          if (!filters.manager) return true;
+          return dealProfileHierarchy(profile.id, profiles).managerId === filters.manager;
+        }).map(profile => <option key={profile.id} value={profile.id}>{profile.fullName}&apos;s team{profile.status === "inactive" ? " (inactive)" : ""}</option>)}
+      </select></label>}
+      {owners.length > 0 && <label><span>Lead owner</span><select name="owner" defaultValue={filters.owner}>
+        <option value="">All owners</option>{owners.filter(profile => {
+          const hierarchy = dealProfileHierarchy(profile.id, profiles);
+          return (!filters.manager || hierarchy.managerId === filters.manager) && (!filters.team || hierarchy.teamId === filters.team);
+        }).map(profile => <option key={profile.id} value={profile.id}>{profile.fullName}{profile.status === "inactive" ? " (inactive)" : ""}</option>)}
+      </select></label>}
       <div className="deals-filter-actions"><button className="button button-primary" type="submit" disabled={pending}>{pending ? "Applying..." : "Apply filters"}</button>
         {active && <button className="button button-secondary" type="button" disabled={pending}
-          onClick={() => applyFilters({ ...filters, stage: "all", period: "all" })}>Clear filters</button>}
+          onClick={() => applyFilters({ ...filters, stage: "all", period: "all", manager: "", team: "", owner: "" })}>Clear filters</button>}
       </div>
     </form>
     {error && <p className="form-error" role="alert">{error}</p>}

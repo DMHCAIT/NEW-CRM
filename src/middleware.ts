@@ -82,13 +82,10 @@ export async function middleware(request: NextRequest) {
     response.cookies.getAll().forEach(cookie => redirect.cookies.set(cookie));
     return redirect;
   }
-  if (user && (pathname === "/deals" || pathname.startsWith("/deals/"))
-    && !["accounts", "admin", "super_admin"].includes(user.profile.role)) {
-    return new NextResponse("You do not have permission to view this page.", { status: 403 });
-  }
   const accountsLeadDetail = user?.profile.role === "accounts" && user.permissions.includes("deals.view")
     && /^\/leads\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(pathname);
-  if (user && permission && !user.permissions.includes(permission) && !accountsLeadDetail) {
+  const dealsAccess = pathname === "/deals" || pathname.startsWith("/deals/");
+  if (user && permission && !user.permissions.includes(permission) && !accountsLeadDetail && !dealsAccess) {
     return new NextResponse("You do not have permission to view this page.", { status: 403 });
   }
   requestHeaders.set(PAGE_USER_HEADER, encodePageUser(user));

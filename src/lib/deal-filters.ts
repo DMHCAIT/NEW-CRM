@@ -12,6 +12,9 @@ export const dealFilterSchema = z.object({
   year: z.string().default(""),
   from: z.string().default(""),
   to: z.string().default(""),
+  manager: z.string().max(100).default(""),
+  team: z.string().max(100).default(""),
+  owner: z.string().max(100).default(""),
 }).superRefine((value, context) => {
   if (value.period === "month" && !/^(0[1-9]|1[0-2])$/.test(value.month)) {
     context.addIssue({ code: "custom", message: "Choose a valid month." });
@@ -36,7 +39,7 @@ const querySchema = z.object({
 
 export function parseDealQuery(search: URLSearchParams) {
   return querySchema.safeParse({
-    filters: Object.fromEntries(["stage", "period", "month", "year", "from", "to"].map(key => [key, search.get(key) ?? undefined])),
+    filters: Object.fromEntries(["stage", "period", "month", "year", "from", "to", "manager", "team", "owner"].map(key => [key, search.get(key) ?? undefined])),
     page: search.get("page") ?? undefined,
   });
 }
@@ -61,6 +64,9 @@ export function dealPageHref(filters: DealFilters, page = 1) {
     params.set("from", filters.from);
     params.set("to", filters.to);
   }
+  if (filters.manager) params.set("manager", filters.manager);
+  if (filters.team) params.set("team", filters.team);
+  if (filters.owner) params.set("owner", filters.owner);
   if (page > 1) params.set("page", String(page));
   return `/deals${params.size ? `?${params}` : ""}`;
 }
