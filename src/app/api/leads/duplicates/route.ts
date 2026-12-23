@@ -15,6 +15,22 @@ export async function GET(request: Request) {
     if (!checkPhone && !checkEmail) return NextResponse.json({ matches: [] });
     const { data, error } = await supabase.rpc("find_live_lead_duplicates", { check_phone: checkPhone, check_email: checkEmail, check_country_code: countryCode });
     dbError(error);
-    return NextResponse.json({ matches: data ?? [] });
+    const matches = (data ?? []) as {
+      match_field: "phone" | "email"; lead_id: string | null; lead_name: string | null;
+      assignee: string; in_bucket: boolean;
+    }[];
+    const ids = [...new Set(matches.flatMap(match => match.lead_id ? [match.lead_id] : []))];
+    if (!ids.length) return NextResponse.json({ matches: [] });
+    const { data: active, error: activeError } = await supabase.from("leads")
+      .select("id").in("id", ids).eq("is_archived", false).is("merged_into_id", null);
+    dbError(activeError);
+    const activeIds = new Set((active ?? []).map(row => row.id));
+    const unique = new Map<string, typeof matches[number]>();
+    for (const match of matches) {
+      const eligibleSales = !match.in_bucket && match.assignee.trim().toLowerCase() === "dmhca sales";
+      if (!match.lead_id || (!activeIds.has(match.lead_id) && !eligibleSales)) continue;
+      if (!unique.has(match.lead_id)) unique.set(match.lead_id, match);
+    }
+    return NextResponse.json({ matches: [...unique.values()] });
   } catch (error) { return jsonError(error); }
 }

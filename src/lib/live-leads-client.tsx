@@ -366,7 +366,14 @@ export function LeadForm({ initial, stages, profiles, canAssign, onSave, busy, s
   }, [duplicateLookup, newLead]);
   const renderDuplicates = (field: "phone" | "email") => {
     if (duplicateLookup !== JSON.stringify([draft.phone, draft.countryCode, draft.email])) return null;
-    const matches = duplicates.filter((match) => match.match_field === field);
+    const unique = new Map<string, DuplicateMatch>();
+    for (const match of duplicates) {
+      if (!match.in_bucket && !(canEnable && onEnable && !!match.lead_id
+        && match.assignee.trim().toLowerCase() === "dmhca sales")) continue;
+      const key = match.lead_id ?? `${match.assignee.toLowerCase()}:${match.match_field}`;
+      if (!unique.has(key)) unique.set(key, match);
+    }
+    const matches = [...unique.values()].filter(match => match.match_field === field);
     if (!matches.length) return null;
     return <div className="helper-banner lead-duplicate-hint" role="alert">{matches.map((match, index) => {
       const assignee = match.assignee?.trim() || "Unassigned";

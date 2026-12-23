@@ -3510,6 +3510,57 @@ test("eligible duplicate enable asks for a stage and submits the existing lead",
   assert.equal(button(render(true), "Enable"), undefined, "stale duplicate results are hidden");
 });
 
+test("duplicate hints hide inaccessible owners and retain every accessible duplicate", () => {
+  const initial = { ...actualLeads.leadDraft(), email: "match@example.test" };
+  const matches = [
+    { match_field: "email", lead_id: "own-lead", lead_name: "Own lead", assignee: "Current Counselor", in_bucket: true },
+    { match_field: "email", lead_id: null, lead_name: null, assignee: "Rubeena", in_bucket: false },
+    { match_field: "email", lead_id: "second-lead", lead_name: "Second lead", assignee: "Team Counselor", in_bucket: true },
+  ];
+  const states = [initial, matches, null, "", JSON.stringify([initial.phone, initial.countryCode, initial.email])];
+  let index = 0;
+  const Component = load("src\\lib\\live-leads-client.tsx", { "@/lib/crm-data": crm, react: {
+    ...React, useEffect() {}, useState(value) {
+      const key = index++;
+      if (!(key in states)) states[key] = typeof value === "function" ? value() : value;
+      return [states[key], value => { states[key] = typeof value === "function" ? value(states[key]) : value; }];
+    },
+  } }).LeadForm;
+  index = 0;
+  const html = renderToStaticMarkup(Component({
+    initial, stages, profiles: [profile], canAssign: true, newLead: true, busy: false,
+    canEnable: false, onSave: async () => {}, onEnable: async () => {},
+  }));
+  assert.match(html, /Current Counselor/);
+  assert.match(html, /Team Counselor/);
+  assert.doesNotMatch(html, /Rubeena/);
+  assert.equal((html.match(/View lead/g) ?? []).length, 2);
+});
+
+test("duplicate hints show one card when phone and email match the same lead", () => {
+  const initial = { ...actualLeads.leadDraft(), email: "match@example.test" };
+  const matches = [
+    { match_field: "phone", lead_id: "same-lead", lead_name: "Same Lead", assignee: "DMHCA Sales", in_bucket: true },
+    { match_field: "email", lead_id: "same-lead", lead_name: "Same Lead", assignee: "DMHCA Sales", in_bucket: true },
+  ];
+  const states = [initial, matches, null, "", JSON.stringify([initial.phone, initial.countryCode, initial.email])];
+  let index = 0;
+  const Component = load("src\\lib\\live-leads-client.tsx", { "@/lib/crm-data": crm, react: {
+    ...React, useEffect() {}, useState(value) {
+      const key = index++;
+      if (!(key in states)) states[key] = typeof value === "function" ? value() : value;
+      return [states[key], value => { states[key] = typeof value === "function" ? value(states[key]) : value; }];
+    },
+  } }).LeadForm;
+  index = 0;
+  const html = renderToStaticMarkup(Component({
+    initial, stages, profiles: [profile], canAssign: true, newLead: true, busy: false,
+    canEnable: false, onSave: async () => {}, onEnable: async () => {},
+  }));
+  assert.equal((html.match(/DMHCA Sales/g) ?? []).length, 1);
+  assert.equal((html.match(/View lead/g) ?? []).length, 1);
+});
+
 test("dedicated lead creation saves, confirms duplicates and surfaces failures", async (t) => {
   const previousConfirm = global.confirm;
   t.after(() => { if (previousConfirm === undefined) delete global.confirm; else global.confirm = previousConfirm; });
