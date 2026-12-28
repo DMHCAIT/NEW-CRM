@@ -3510,11 +3510,12 @@ test("eligible duplicate enable asks for a stage and submits the existing lead",
   assert.equal(button(render(true), "Enable"), undefined, "stale duplicate results are hidden");
 });
 
-test("duplicate hints hide inaccessible owners and retain every accessible duplicate", () => {
+test("duplicate hints show owners without links to inaccessible leads", () => {
   const initial = { ...actualLeads.leadDraft(), email: "match@example.test" };
   const matches = [
     { match_field: "email", lead_id: "own-lead", lead_name: "Own lead", assignee: "Current Counselor", in_bucket: true },
     { match_field: "email", lead_id: null, lead_name: null, assignee: "Rubeena", in_bucket: false },
+    { match_field: "email", lead_id: null, lead_name: null, assignee: "Another counselor", in_bucket: false },
     { match_field: "email", lead_id: "second-lead", lead_name: "Second lead", assignee: "Team Counselor", in_bucket: true },
   ];
   const states = [initial, matches, null, "", JSON.stringify([initial.phone, initial.countryCode, initial.email])];
@@ -3534,9 +3535,29 @@ test("duplicate hints hide inaccessible owners and retain every accessible dupli
   assert.match(html, /Current Counselor/);
   assert.match(html, /Team Counselor/);
   assert.match(html, /Own lead/);
-  assert.match(html, /matches a lead that is not available to view/);
-  assert.doesNotMatch(html, /Rubeena/);
+  assert.match(html, /matches a lead assigned to <strong>Rubeena<\/strong>/);
+  assert.match(html, /matches a lead assigned to <strong>Another counselor<\/strong>/);
+  assert.match(html, /The lead is not available to view/);
   assert.equal((html.match(/View lead/g) ?? []).length, 2);
+});
+
+test("duplicate hints identify unavailable owners for both phone and email without exposing lead links", () => {
+  for (const field of ["phone", "email"]) {
+    const initial = { ...actualLeads.leadDraft(), [field]: field === "phone" ? "+919876543210" : "match@example.test" };
+    const matches = [
+      { match_field: field, lead_id: null, lead_name: null, assignee: "Other counselor", in_bucket: false },
+      { match_field: field, lead_id: null, lead_name: null, assignee: "", in_bucket: false },
+    ];
+    const Component = load("src\\lib\\live-leads-client.tsx", { "@/lib/crm-data": crm,
+      react: hookStates([initial, matches, null, "", JSON.stringify([initial.phone, initial.countryCode, initial.email])]),
+    }).LeadForm;
+    const html = renderToStaticMarkup(Component({
+      initial, stages, profiles: [profile], canAssign: true, newLead: true, busy: false, onSave: async () => {},
+    }));
+    assert.match(html, new RegExp(`Duplicate: this ${field} matches a lead assigned to <strong>Other counselor</strong>`));
+    assert.match(html, /<strong>Unassigned<\/strong>/);
+    assert.doesNotMatch(html, /View lead/);
+  }
 });
 
 test("duplicate lookup errors are visible and previous matches do not appear for changed contact details", async () => {

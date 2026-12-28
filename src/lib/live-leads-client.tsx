@@ -372,8 +372,6 @@ export function LeadForm({ initial, stages, profiles, canAssign, onSave, busy, s
     if (duplicateLookup !== JSON.stringify([draft.phone, draft.countryCode, draft.email]) || duplicateResultKey !== duplicateLookup) return null;
     const unique = new Map<string, DuplicateMatch>();
     for (const match of duplicates) {
-      if (match.lead_id && !match.in_bucket && !(canEnable && onEnable
-        && match.assignee.trim().toLowerCase() === "dmhca sales")) continue;
       const key = match.lead_id ?? `${match.assignee.toLowerCase()}:${match.match_field}`;
       if (!unique.has(key)) unique.set(key, match);
     }
@@ -383,7 +381,7 @@ export function LeadForm({ initial, stages, profiles, canAssign, onSave, busy, s
       const assignee = match.assignee?.trim() || "Unassigned";
       const leadId = match.lead_id;
       return !leadId
-        ? <p key={index}>Duplicate: this {field} matches a lead that is not available to view. Contact an administrator for assistance.</p>
+        ? <p key={index}>Duplicate: this {field} matches a lead assigned to <strong>{assignee}</strong>. The lead is not available to view.</p>
         : match.in_bucket
         ? <p key={index}>Duplicate: this {field} already exists in your bucket{match.lead_name ? ` (${match.lead_name})` : ""} and is assigned to <strong>{assignee}</strong>. <Link href={`/leads/${match.lead_id}`} prefetch={false} className="text-link">View lead</Link></p>
         : canEnable && onEnable && leadId && assignee.toLowerCase() === "dmhca sales"

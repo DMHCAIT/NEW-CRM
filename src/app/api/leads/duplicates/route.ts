@@ -33,8 +33,8 @@ export async function GET(request: Request) {
       if (match.lead_id && (activeIds.has(match.lead_id) || eligibleSales)) {
         if (!unique.has(match.lead_id)) unique.set(match.lead_id, match);
       } else {
-        const key = `unavailable:${match.match_field}`;
-        if (!unique.has(key)) unique.set(key, { match_field: match.match_field, lead_id: null, lead_name: null, assignee: "", in_bucket: false });
+        const key = `unavailable:${match.match_field}:${match.assignee.trim().toLowerCase()}`;
+        if (!unique.has(key)) unique.set(key, { match_field: match.match_field, lead_id: null, lead_name: null, assignee: match.assignee, in_bucket: false });
       }
     }
     return NextResponse.json({ matches: [...unique.values()] });

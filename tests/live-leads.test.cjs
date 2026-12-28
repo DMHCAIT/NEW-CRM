@@ -1302,7 +1302,7 @@ test("duplicate lookup includes country code when normalizing phone numbers", as
   });
 });
 
-test("duplicate lookup preserves accessible leads and anonymizes unavailable matches", async () => {
+test("duplicate lookup shows owners while keeping unavailable lead details private", async () => {
   const active = "30000000-0000-4000-8000-000000000001";
   const stale = "30000000-0000-4000-8000-000000000002";
   const sales = "30000000-0000-4000-8000-000000000003";
@@ -1311,6 +1311,8 @@ test("duplicate lookup preserves accessible leads and anonymizes unavailable mat
     { match_field: "email", lead_id: active, lead_name: "Active lead", assignee: "Counselor", in_bucket: true },
     { match_field: "email", lead_id: stale, lead_name: "Stale lead", assignee: "Rubeena", in_bucket: true },
     { match_field: "phone", lead_id: sales, lead_name: null, assignee: "DMHCA Sales", in_bucket: false },
+    { match_field: "phone", lead_id: null, lead_name: null, assignee: "Outside owner", in_bucket: false },
+    { match_field: "phone", lead_id: null, lead_name: null, assignee: "Another owner", in_bucket: false },
     { match_field: "phone", lead_id: null, lead_name: null, assignee: "Outside owner", in_bucket: false },
   ];
   const route = load("src\\app\\api\\leads\\duplicates\\route.ts", {
@@ -1330,10 +1332,11 @@ test("duplicate lookup preserves accessible leads and anonymizes unavailable mat
   const response = await route.GET(new Request(
     "https://crm.example/api/leads/duplicates?phone=9876543210&countryCode=India%20%28%2B91%29"));
   const payload = await response.json();
-  assert.equal(payload.matches.length, 4);
-  assert.deepEqual(payload.matches.map(match => match.assignee), ["Counselor", "", "DMHCA Sales", ""]);
-  assert.deepEqual(payload.matches.filter(match => !match.lead_id).map(match => match.match_field), ["email", "phone"]);
-  assert.doesNotMatch(JSON.stringify(payload), /Rubeena|Stale lead|Outside owner/);
+  assert.equal(payload.matches.length, 5);
+  assert.deepEqual(payload.matches.map(match => match.assignee), ["Counselor", "Rubeena", "DMHCA Sales", "Outside owner", "Another owner"]);
+  assert.deepEqual(payload.matches.filter(match => !match.lead_id).map(match => match.match_field), ["email", "phone", "phone"]);
+  assert.doesNotMatch(JSON.stringify(payload), /Stale lead/);
+  assert.ok(payload.matches.filter(match => !match.lead_id).every(match => match.lead_name === null && !match.in_bucket));
 });
 
 test("duplicate lookup reports inaccessible matches even when no lead IDs are visible", async () => {
@@ -1348,7 +1351,7 @@ test("duplicate lookup reports inaccessible matches even when no lead IDs are vi
   });
   const response = await route.GET(new Request("https://crm.example/api/leads/duplicates?email=match%40example.test"));
   assert.deepEqual((await response.json()).matches, [
-    { match_field: "email", lead_id: null, lead_name: null, assignee: "", in_bucket: false },
+    { match_field: "email", lead_id: null, lead_name: null, assignee: "Private owner", in_bucket: false },
   ]);
 });
 
