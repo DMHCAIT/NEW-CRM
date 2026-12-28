@@ -271,6 +271,24 @@ test("pipeline analytics enforce hierarchy and calculate complete closure-date t
   } finally { await db.exec("rollback"); }
 });
 
+test("new-lead lookup returns out-of-bucket owner names without exposing lead details", async () => {
+  await db.transaction(async tx => {
+    await tx.exec("savepoint duplicate_owner_fixture");
+    const email = "outside-lookup@example.test";
+    await tx.query(`insert into public.leads(name,phone,email,created_by,assignee_id)
+      values('Private fixture','7070707099',$1,$2,$2)`, [email, outsider]);
+    await tx.exec("set local role authenticated");
+    await tx.query("select set_config('request.jwt.claims',$1,true)", [JSON.stringify({ sub: owner, session_id: sessions[owner] })]);
+    for (const [phone, address, field] of [["7070707099", "", "phone"], ["", email, "email"]]) {
+      const { rows } = await tx.query("select * from public.find_live_lead_duplicates($1,$2,'')", [phone, address]);
+      assert.equal(rows.length, 1);
+      assert.deepEqual(rows[0], { match_field: field, lead_id: null, lead_name: null, assignee: "counselor", in_bucket: false });
+    }
+    await tx.exec("reset role");
+    await tx.exec("rollback to savepoint duplicate_owner_fixture");
+  });
+});
+
 test("team leads can enable only matching out-of-bucket DMHCA Sales leads without running stage assignment", async () => {
   await db.transaction(async tx => {
     await tx.exec("savepoint enable_fixture");
