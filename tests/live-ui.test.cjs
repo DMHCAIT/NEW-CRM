@@ -3533,8 +3533,73 @@ test("duplicate hints hide inaccessible owners and retain every accessible dupli
   }));
   assert.match(html, /Current Counselor/);
   assert.match(html, /Team Counselor/);
+  assert.match(html, /Own lead/);
+  assert.match(html, /matches a lead that is not available to view/);
   assert.doesNotMatch(html, /Rubeena/);
   assert.equal((html.match(/View lead/g) ?? []).length, 2);
+});
+
+test("duplicate lookup errors are visible and previous matches do not appear for changed contact details", async () => {
+  const initial = { ...actualLeads.leadDraft(), email: "first@example.test" };
+  const matches = [{ match_field: "email", lead_id: "first", lead_name: "First lead", assignee: "Counselor", in_bucket: true }];
+  const firstKey = JSON.stringify([initial.phone, initial.countryCode, initial.email]);
+  const states = [initial, matches, null, "", firstKey, firstKey, ""];
+  const effects = [];
+  let index = 0, rejectLookup;
+  const Component = load("src\\lib\\live-leads-client.tsx", {
+    "@/lib/crm-data": { ...crm, apiRequest: () => new Promise((_resolve, reject) => { rejectLookup = reject; }) },
+    react: { ...React, useEffect: effect => effects.push(effect), useState(value) {
+      const key = index++;
+      if (!(key in states)) states[key] = typeof value === "function" ? value() : value;
+      return [states[key], value => { states[key] = typeof value === "function" ? value(states[key]) : value; }];
+    } },
+  }).LeadForm;
+  const render = () => {
+    index = 0; effects.length = 0;
+    return Component({ initial, stages, profiles: [profile], canAssign: true, newLead: true, busy: false, onSave: async () => {} });
+  };
+  assert.match(renderToStaticMarkup(render()), /First lead/);
+  states[0] = { ...initial, email: "second@example.test" };
+  states[4] = JSON.stringify([initial.phone, initial.countryCode, states[0].email]);
+  assert.doesNotMatch(renderToStaticMarkup(render()), /First lead/);
+  effects[2]();
+  rejectLookup(new Error("Lookup unavailable"));
+  await new Promise(resolve => setImmediate(resolve));
+  const html = renderToStaticMarkup(render());
+  assert.match(html, /Could not check for duplicate leads/);
+  assert.doesNotMatch(html, /First lead/);
+});
+
+test("duplicate lookup displays the matching name and link while entering phone or email", async () => {
+  for (const field of ["phone", "email"]) {
+    const initial = { ...actualLeads.leadDraft(), [field]: field === "phone" ? "+919876543210" : "match@example.test" };
+    const states = [], effects = [];
+    let index = 0, request;
+    const Component = load("src\\lib\\live-leads-client.tsx", {
+      "@/lib/crm-data": { ...crm, apiRequest: async path => {
+        request = path;
+        return { matches: [{ match_field: field, lead_id: "match-id", lead_name: "Existing lead", assignee: "Counselor", in_bucket: true }] };
+      } },
+      react: { ...React, useEffect: effect => effects.push(effect), useState(value) {
+        const key = index++;
+        if (!(key in states)) states[key] = typeof value === "function" ? value() : value;
+        return [states[key], value => { states[key] = typeof value === "function" ? value(states[key]) : value; }];
+      } },
+    }).LeadForm;
+    const render = () => {
+      index = 0; effects.length = 0;
+      return Component({ initial, stages, profiles: [profile], canAssign: true, newLead: true, busy: false, onSave: async () => {} });
+    };
+    render();
+    effects[2]();
+    await new Promise(resolve => setImmediate(resolve));
+    const html = renderToStaticMarkup(render());
+    assert.equal(new URL(request, "https://crm.test").searchParams.get(field), initial[field]);
+    assert.match(html, new RegExp(`Duplicate: this ${field} already exists`));
+    assert.match(html, /Existing lead/);
+    assert.match(html, /Counselor/);
+    assert.match(html, /href="\/leads\/match-id"/);
+  }
 });
 
 test("duplicate hints show one card when phone and email match the same lead", () => {

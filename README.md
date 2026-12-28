@@ -143,6 +143,12 @@ every lead's phone on each overview request. Apply
 `202611170005_index_lead_duplicate_owners.sql` for this query optimization;
 lead visibility and cross-owner merge permissions are unchanged.
 
+On the New lead form, matching phone numbers and emails show accessible active
+leads with their names, assignees and links. Matches that are archived, merged
+or outside the user's accessible records show a generic notice instead; they
+can still be covered by the creation policy. Lookup failures are shown on the
+form rather than being treated as no match.
+
 ### Enable a DMHCA Sales lead
 
 After applying `202611210001_enable_sales_leads.sql`, a team lead with lead

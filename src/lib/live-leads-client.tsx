@@ -354,21 +354,25 @@ export function LeadForm({ initial, stages, profiles, canAssign, onSave, busy, s
   const [enableLead, setEnableLead] = useState<{ id: string; field: "phone" | "email" } | null>(null);
   const [enableStage, setEnableStage] = useState("");
   const duplicateLookup = useDebouncedValue(JSON.stringify([draft.phone, draft.countryCode, draft.email]), 400, newLead);
+  const [duplicateResultKey, setDuplicateResultKey] = useState(duplicateLookup);
+  const [duplicateError, setDuplicateError] = useState("");
   useEffect(() => {
     if (!newLead) return;
     const [phone, countryCode, email] = JSON.parse(duplicateLookup) as string[];
-    if (phone.replace(/\D/g, "").length < 7 && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setDuplicates([]); return; }
+    if (phone.replace(/\D/g, "").length < 7 && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setDuplicates([]); setDuplicateError(""); setDuplicateResultKey(duplicateLookup); return;
+    }
     let cancelled = false;
     apiRequest<{ matches: DuplicateMatch[] }>(`/api/leads/duplicates?${new URLSearchParams({ phone, countryCode, email })}`)
-      .then((result) => { if (!cancelled) setDuplicates(result.matches); })
-      .catch(() => { if (!cancelled) setDuplicates([]); });
+      .then((result) => { if (!cancelled) { setDuplicates(result.matches); setDuplicateError(""); setDuplicateResultKey(duplicateLookup); } })
+      .catch(() => { if (!cancelled) { setDuplicates([]); setDuplicateError("Could not check for duplicate leads. Edit the phone or email to retry."); setDuplicateResultKey(duplicateLookup); } });
     return () => { cancelled = true; };
   }, [duplicateLookup, newLead]);
   const renderDuplicates = (field: "phone" | "email") => {
-    if (duplicateLookup !== JSON.stringify([draft.phone, draft.countryCode, draft.email])) return null;
+    if (duplicateLookup !== JSON.stringify([draft.phone, draft.countryCode, draft.email]) || duplicateResultKey !== duplicateLookup) return null;
     const unique = new Map<string, DuplicateMatch>();
     for (const match of duplicates) {
-      if (!match.in_bucket && !(canEnable && onEnable && !!match.lead_id
+      if (match.lead_id && !match.in_bucket && !(canEnable && onEnable
         && match.assignee.trim().toLowerCase() === "dmhca sales")) continue;
       const key = match.lead_id ?? `${match.assignee.toLowerCase()}:${match.match_field}`;
       if (!unique.has(key)) unique.set(key, match);
@@ -378,7 +382,9 @@ export function LeadForm({ initial, stages, profiles, canAssign, onSave, busy, s
     return <div className="helper-banner lead-duplicate-hint" role="alert">{matches.map((match, index) => {
       const assignee = match.assignee?.trim() || "Unassigned";
       const leadId = match.lead_id;
-      return match.in_bucket && match.lead_id
+      return !leadId
+        ? <p key={index}>Duplicate: this {field} matches a lead that is not available to view. Contact an administrator for assistance.</p>
+        : match.in_bucket
         ? <p key={index}>Duplicate: this {field} already exists in your bucket{match.lead_name ? ` (${match.lead_name})` : ""} and is assigned to <strong>{assignee}</strong>. <Link href={`/leads/${match.lead_id}`} prefetch={false} className="text-link">View lead</Link></p>
         : canEnable && onEnable && leadId && assignee.toLowerCase() === "dmhca sales"
         ? <div key={index}>
@@ -435,6 +441,7 @@ export function LeadForm({ initial, stages, profiles, canAssign, onSave, busy, s
   const renderClosureFeeField = () => <label className="form-field" key="closure-fee"><span>{labels.closureFee}</span><input type="number" min="0" step="0.01" value={draft.closureFee} onChange={(e) => setDraft({ ...draft, closureFee: Number(e.target.value) })} /></label>;
   const activeFields = fields.filter((field) => field.active);
   return <form className={`live-lead-form${newLead ? " live-lead-form-new" : ""}`} onSubmit={(e) => { e.preventDefault(); void onSave(draft); }}>
+    {newLead && duplicateError && duplicateResultKey === duplicateLookup && duplicateLookup === JSON.stringify([draft.phone, draft.countryCode, draft.email]) && <p className="helper-banner" role="alert">{duplicateError}</p>}
     {renderTextField("name")}
     {renderTextField("email")}
     {newLead && renderPicklist("countryCode", true)}

@@ -20,16 +20,22 @@ export async function GET(request: Request) {
       assignee: string; in_bucket: boolean;
     }[];
     const ids = [...new Set(matches.flatMap(match => match.lead_id ? [match.lead_id] : []))];
-    if (!ids.length) return NextResponse.json({ matches: [] });
-    const { data: active, error: activeError } = await supabase.from("leads")
-      .select("id").in("id", ids).eq("is_archived", false).is("merged_into_id", null);
-    dbError(activeError);
-    const activeIds = new Set((active ?? []).map(row => row.id));
+    const activeIds = new Set<string>();
+    if (ids.length) {
+      const { data: active, error: activeError } = await supabase.from("leads")
+        .select("id").in("id", ids).eq("is_archived", false).is("merged_into_id", null);
+      dbError(activeError);
+      for (const row of active ?? []) activeIds.add(row.id);
+    }
     const unique = new Map<string, typeof matches[number]>();
     for (const match of matches) {
-      const eligibleSales = !match.in_bucket && match.assignee.trim().toLowerCase() === "dmhca sales";
-      if (!match.lead_id || (!activeIds.has(match.lead_id) && !eligibleSales)) continue;
-      if (!unique.has(match.lead_id)) unique.set(match.lead_id, match);
+      const eligibleSales = match.lead_id && !match.in_bucket && match.assignee.trim().toLowerCase() === "dmhca sales";
+      if (match.lead_id && (activeIds.has(match.lead_id) || eligibleSales)) {
+        if (!unique.has(match.lead_id)) unique.set(match.lead_id, match);
+      } else {
+        const key = `unavailable:${match.match_field}`;
+        if (!unique.has(key)) unique.set(key, { match_field: match.match_field, lead_id: null, lead_name: null, assignee: "", in_bucket: false });
+      }
     }
     return NextResponse.json({ matches: [...unique.values()] });
   } catch (error) { return jsonError(error); }

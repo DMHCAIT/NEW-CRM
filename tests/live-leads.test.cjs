@@ -1302,6 +1302,56 @@ test("duplicate lookup includes country code when normalizing phone numbers", as
   });
 });
 
+test("duplicate lookup preserves accessible leads and anonymizes unavailable matches", async () => {
+  const active = "30000000-0000-4000-8000-000000000001";
+  const stale = "30000000-0000-4000-8000-000000000002";
+  const sales = "30000000-0000-4000-8000-000000000003";
+  const matches = [
+    { match_field: "phone", lead_id: active, lead_name: "Active lead", assignee: "Counselor", in_bucket: true },
+    { match_field: "email", lead_id: active, lead_name: "Active lead", assignee: "Counselor", in_bucket: true },
+    { match_field: "email", lead_id: stale, lead_name: "Stale lead", assignee: "Rubeena", in_bucket: true },
+    { match_field: "phone", lead_id: sales, lead_name: null, assignee: "DMHCA Sales", in_bucket: false },
+    { match_field: "phone", lead_id: null, lead_name: null, assignee: "Outside owner", in_bucket: false },
+  ];
+  const route = load("src\\app\\api\\leads\\duplicates\\route.ts", {
+    "next/server": { NextResponse: { json: (body, options) => Response.json(body, options) } },
+    "@/lib/server/auth": { jsonError: auth.jsonError, requireUser: async () => ({
+      supabase: {
+        rpc: async () => ({ data: matches, error: null }),
+        from() {
+          const chain = { select: () => chain, in: () => chain, eq: () => chain, is: () => chain,
+            then(resolve) { return Promise.resolve({ data: [{ id: active }], error: null }).then(resolve); } };
+          return chain;
+        },
+      },
+    }) },
+    "@/lib/live-leads": { dbError: validation.dbError, normalizePhone: load("src\\lib\\lead-phone.ts").normalizePhone },
+  });
+  const response = await route.GET(new Request(
+    "https://crm.example/api/leads/duplicates?phone=9876543210&countryCode=India%20%28%2B91%29"));
+  const payload = await response.json();
+  assert.equal(payload.matches.length, 4);
+  assert.deepEqual(payload.matches.map(match => match.assignee), ["Counselor", "", "DMHCA Sales", ""]);
+  assert.deepEqual(payload.matches.filter(match => !match.lead_id).map(match => match.match_field), ["email", "phone"]);
+  assert.doesNotMatch(JSON.stringify(payload), /Rubeena|Stale lead|Outside owner/);
+});
+
+test("duplicate lookup reports inaccessible matches even when no lead IDs are visible", async () => {
+  const route = load("src\\app\\api\\leads\\duplicates\\route.ts", {
+    "next/server": { NextResponse: { json: (body, options) => Response.json(body, options) } },
+    "@/lib/server/auth": { jsonError: auth.jsonError, requireUser: async () => ({
+      supabase: { rpc: async () => ({ data: [
+        { match_field: "email", lead_id: null, lead_name: null, assignee: "Private owner", in_bucket: false },
+      ], error: null }) },
+    }) },
+    "@/lib/live-leads": { dbError: validation.dbError, normalizePhone: load("src\\lib\\lead-phone.ts").normalizePhone },
+  });
+  const response = await route.GET(new Request("https://crm.example/api/leads/duplicates?email=match%40example.test"));
+  assert.deepEqual((await response.json()).matches, [
+    { match_field: "email", lead_id: null, lead_name: null, assignee: "", in_bucket: false },
+  ]);
+});
+
 test("duplicate rules honor phone/email selection, block/warn/allow and admin confirmation", async () => {
   const config = { duplicateFields: "phone_email", creationPolicy: "block", fields: [] };
   const rows = [
